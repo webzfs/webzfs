@@ -19,6 +19,7 @@ from core.vdev_property_catalog import (
     BY_KEY, NAMESPACE, SCOPE_LEAF, SCOPE_POOL, SCOPE_VDEV, PropertyDefinition,
     PropertyValidationError, definitions_for_scope, discoverable_keys, validate_value,
 )
+from services import freebsd_nvme
 from services.audit_logger import audit_logger
 from services.utils import run_privileged_command, run_zfs_command
 from services.zfs_capabilities import get_pool_features
@@ -458,7 +459,8 @@ def parse_smartctl_info(output: str) -> dict[str, str]:
             fields["webzfs:disk.serial"] = value
         elif lowered in ("lu wwn device id", "logical unit id"):
             fields["webzfs:disk.wwn"] = value.replace(" ", "").removeprefix("0x")
-        elif lowered == "ieee eui-64":
+        elif lowered.endswith("ieee eui-64"):
+            # smartctl prints the NVMe label as "Namespace 1 IEEE EUI-64".
             fields["webzfs:disk.wwn"] = "eui." + value.replace(" ", "")
         elif lowered in ("firmware version", "revision"):
             fields["webzfs:disk.firmware"] = value
@@ -509,6 +511,12 @@ def discover_leaf_metadata(leaf: dict) -> dict[str, str]:
     if not path.startswith("/dev/"):
         raise VdevPropertyError(f"Leaf {leaf['name']} has no resolvable block device path.")
     device = base_device(path)
+    if freebsd_nvme.is_nvme_disk(device):
+        # FreeBSD: smartctl cannot read an nda/nvd disk, only its /dev/nvmeN controller (issue 306).
+        controller = freebsd_nvme.controller_for_disk(device, smartctl)
+        if not controller:
+            raise VdevPropertyError(f"No NVMe controller could be matched to {device} by serial number.")
+        device = controller
     fields = parse_smartctl_info(run_smartctl(smartctl, device, []))
     if not fields:
         # USB bridges often need the SAT device type, matching the health analysis probe.
