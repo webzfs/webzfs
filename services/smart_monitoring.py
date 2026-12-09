@@ -10,7 +10,7 @@ from typing import List, Dict, Any, Optional
 from datetime import datetime
 from pathlib import Path
 
-from services import smartd
+from services import freebsd_nvme, smartd
 from services.utils import is_freebsd, is_netbsd, run_privileged_command
 
 # Sentinel stored in the disk field of a scheduled test to mean "every
@@ -151,6 +151,10 @@ class SMARTMonitoringService:
             for device in devices:
                 disk_path = device.get('name')
                 if not disk_path:
+                    continue
+                if freebsd_nvme.is_nvme_disk(disk_path):
+                    # FreeBSD lists nda/nvd disks as SCSI devices it cannot
+                    # read; the drive is reported as /dev/nvmeN (issue 306).
                     continue
 
                 info = self._get_basic_disk_info(disk_path)

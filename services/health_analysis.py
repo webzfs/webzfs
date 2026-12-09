@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import threading
 
-from services import smartd
+from services import freebsd_nvme, smartd
 from services.utils import (
     is_freebsd,
     is_linux,
@@ -426,6 +426,19 @@ class HealthAnalysisService:
                     except Exception:
                         pass
 
+            # smartctl reads NVMe drives through /dev/nvmeN, not the nda/nvd
+            # disk ZFS uses, so point those entries at the controller (issue 306).
+            if any(freebsd_nvme.is_nvme_disk(path) for path in mapping.values()):
+                try:
+                    serials = freebsd_nvme.controller_serials(self._get_smartctl_cmd())
+                except Exception:
+                    serials = {}
+                for key, path in mapping.items():
+                    if freebsd_nvme.is_nvme_disk(path):
+                        controller = freebsd_nvme.controller_for_disk(path, "", serials)
+                        if controller:
+                            mapping[key] = controller
+
         elif is_netbsd():
             # NetBSD: map wedge names and disk names
             try:
@@ -482,8 +495,8 @@ class HealthAnalysisService:
         m = re.match(r"(.*nvme\d+)n\d+(?:p\d+)?$", device_path)
         if m:
             return m.group(1)
-        # FreeBSD: ada0p1, da0p1, vtbd0p1
-        m = re.match(r"(.*(?:ada|da|vtbd)\d+)(?:p|s)\d*[a-z]?$", device_path)
+        # FreeBSD: ada0p1, da0p1, vtbd0p1, nda0p1, nvd0p1
+        m = re.match(r"(.*(?:ada|da|vtbd|nda|nvd)\d+)(?:p|s)\d*[a-z]?$", device_path)
         if m:
             return m.group(1)
         # NetBSD: wd0a -> wd0
@@ -715,6 +728,10 @@ class HealthAnalysisService:
                     parts = line.split()
                     if parts:
                         disk_path = parts[0]
+                        if freebsd_nvme.is_nvme_disk(disk_path):
+                            # FreeBSD lists nda/nvd disks as SCSI devices it cannot
+                            # read; the drive is reported as /dev/nvmeN (issue 306).
+                            continue
                         paths.append(disk_path)
                         # Parse device type flag: "/dev/sdb -d sat # ..."
                         if len(parts) >= 3 and parts[1] == "-d":
