@@ -93,6 +93,8 @@ PRIVILEGED_COMMANDS = {
     'lsblk', 'blkid', 'blockdev',
     # Open file / lock inspection (pool export busy investigation)
     'lsof', 'lslocks', 'fstat', 'fuser',
+    # Mount namespace inspection (busy pool and dataset investigation)
+    'lsns', 'findmnt',
     # Crontab
     'crontab',
     # Log reading (support bundle / syslog collection). On Linux the

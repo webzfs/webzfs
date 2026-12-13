@@ -15,7 +15,8 @@ from services.zfs_dataset import (
 )
 from services.zfs_snapshot import ZFSSnapshotService
 from services.audit_logger import audit_logger
-from services.utils import is_netbsd, get_openzfs_man_page_url
+from services.utils import is_linux, is_netbsd, get_openzfs_man_page_url
+from services.pool_usage import PoolUsageService
 from services.zfs_key_options import (
     KEYFORMAT_PASSPHRASE,
     KEYLOCATION_PROMPT,
@@ -95,6 +96,7 @@ def _create_requested_key_file(
 router = APIRouter(prefix="/zfs/datasets", tags=["zfs-datasets"], dependencies=[Depends(get_current_user)])
 dataset_service = ZFSDatasetService()
 snapshot_service = ZFSSnapshotService()
+pool_usage_service = PoolUsageService()
 
 
 def _zvol_context(dataset_path: str, dataset: Optional[dict]) -> Optional[dict]:
@@ -140,6 +142,8 @@ def _dataset_detail_response(request: Request, dataset_path: str,
             "space_usage": space_usage,
             "zvol": _zvol_context(dataset_path, dataset),
             "error": error,
+            # The busy investigation after a failed unmount is Linux only.
+            "usage_investigation_available": is_linux(),
             "shrink_confirmation": shrink_confirmation,
             "keyformats": KEYFORMATS,
             "keylocation_types": KEYLOCATION_TYPES,
@@ -764,10 +768,39 @@ async def unmount_dataset(
             status_code=303
         )
     except Exception as e:
+        # failed=unmount lets the detail page offer the busy investigation.
         return RedirectResponse(
-            url=f"/zfs/datasets/{dataset_path}?error={str(e)}",
+            url=f"/zfs/datasets/{dataset_path}?failed=unmount&error={quote(str(e))}",
             status_code=303
         )
+
+
+@router.get("/{dataset_path:path}/unmount/investigate", response_class=HTMLResponse)
+def investigate_dataset_usage(request: Request, dataset_path: str):
+    """
+    Investigate why a dataset cannot be unmounted (Linux only).
+
+    Opened from the dataset detail page after a failed unmount. Returns an
+    HTML fragment for the investigation modal. The scan is read-only.
+
+    This is a plain def on purpose: the scan runs blocking commands, so it
+    must run in the threadpool and not on the event loop.
+    """
+    try:
+        dataset_service.validate_dataset_name(dataset_path)
+        if not is_linux():
+            raise ValueError("The dataset investigation is available on Linux only.")
+        pool_name = dataset_path.split('/', 1)[0]
+        findings = pool_usage_service.investigate(pool_name, dataset_path)
+        error = None
+    except Exception as e:
+        findings = None
+        error = str(e)
+    return templates.TemplateResponse(
+        request,
+        name="zfs/usage_investigate_partial.jinja",
+        context={"findings": findings, "error": error},
+    )
 
 
 @router.get("/{dataset_path:path}/rename/form", response_class=HTMLResponse)

@@ -60,6 +60,21 @@
                 <div class="mt-1 text-sm text-danger-300">
                     {{ request.query_params.get('error') }}
                 </div>
+                {# A failed unmount that reports "busy" can be investigated (Linux only). #}
+                {% set failed_error_text = request.query_params.get('error')|lower %}
+                {% if usage_investigation_available and dataset
+                      and request.query_params.get('failed') == 'unmount'
+                      and ('busy' in failed_error_text or 'in use' in failed_error_text) %}
+                <div class="mt-3">
+                    <button type="button" class="btn-danger inline-flex items-center gap-2"
+                            onclick="openUnmountInvestigateModal()">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                        </svg>
+                        Investigate
+                    </button>
+                </div>
+                {% endif %}
             </div>
             <div class="flex-shrink-0 ml-4">
                 <button type="button"
@@ -94,6 +109,70 @@
     {% endif %}
 
     {% if dataset %}
+    {% if usage_investigation_available %}
+    <!-- Unmount Investigation Modal: opened from the error banner after a failed unmount -->
+    <div id="unmount-investigate-overlay" class="fixed inset-0 z-50 hidden">
+        <div class="fixed inset-0 bg-black/80 backdrop-blur-sm" onclick="closeUnmountInvestigateModal()"></div>
+        <div class="fixed inset-0 overflow-y-auto">
+            <div class="flex min-h-full items-center justify-center p-4">
+                <div class="modal modal-lg w-full max-w-3xl">
+                    <div class="flex items-center justify-between mb-4">
+                        <h3 class="text-xl font-semibold text-text-primary flex items-center gap-2">
+                            <svg class="w-5 h-5 text-info-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+                            </svg>
+                            Unmount Blocked: What Is Using {{ dataset.name }}?
+                        </h3>
+                        <button type="button" class="text-text-tertiary hover:text-text-primary" onclick="closeUnmountInvestigateModal()">
+                            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                            </svg>
+                        </button>
+                    </div>
+                    <div id="unmount-investigate-body" class="max-h-[70vh] overflow-y-auto"></div>
+                    <div class="flex justify-end gap-3 pt-4 mt-4 border-t border-border-subtle">
+                        <button type="button" class="btn-secondary" onclick="closeUnmountInvestigateModal()">Close</button>
+                        <button type="button" class="btn-secondary" onclick="runUnmountInvestigateScan()">Rescan</button>
+                        <button type="button" class="btn-danger" onclick="retryUnmountAfterInvestigation()">Try Unmount Again</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script>
+    window.runUnmountInvestigateScan = function() {
+        const body = document.getElementById('unmount-investigate-body');
+        if (!body) { return; }
+        body.innerHTML = '<div class="flex flex-col items-center justify-center py-12 gap-4">'
+            + '<div class="w-12 h-12 rounded-full border-4 border-danger-900 border-t-danger-500 animate-spin"></div>'
+            + '<span class="text-text-secondary">Scanning the system for anything holding the dataset busy...</span></div>';
+        fetch('/zfs/datasets/' + encodeURI({{ dataset.name|tojson }}) + '/unmount/investigate')
+            .then(function(response) { return response.text(); })
+            .then(function(html) { body.innerHTML = html; })
+            .catch(function(err) {
+                body.textContent = 'Could not run the investigation: ' + err;
+            });
+    };
+
+    window.openUnmountInvestigateModal = function() {
+        const overlay = document.getElementById('unmount-investigate-overlay');
+        if (!overlay) { return; }
+        overlay.classList.remove('hidden');
+        runUnmountInvestigateScan();
+    };
+
+    window.closeUnmountInvestigateModal = function() {
+        const overlay = document.getElementById('unmount-investigate-overlay');
+        if (overlay) { overlay.classList.add('hidden'); }
+    };
+
+    window.retryUnmountAfterInvestigation = function() {
+        const form = document.getElementById('form-unmount');
+        if (form) { form.submit(); }
+    };
+    </script>
+    {% endif %}
+
     <!-- Clone Origin Banner -->
     {% if 'origin' in dataset.properties and dataset.properties.origin.value not in ['-', ''] %}
     <div class="card-nested bg-purple-900/20 border-purple-800/50">

@@ -1117,20 +1117,27 @@ async def export_pool(
 
 
 @router.get("/{pool_name}/export/investigate", response_class=HTMLResponse)
-async def investigate_pool_usage(request: Request, pool_name: str):
+def investigate_pool_usage(request: Request, pool_name: str):
     """
     Investigate why a pool cannot be exported.
 
-    Scans the system for open files, processes whose current working directory
-    is inside the pool, and advisory file locks. The results are rendered as an
-    HTML fragment for display inside the export investigation modal.
+    On Linux this reads the mount table of every mount namespace and reports
+    containers, sandboxes, open files, locks and other holders. On other
+    platforms it scans the pool's mountpoints for open files and locks. The
+    results are rendered as an HTML fragment for the investigation modal.
+
+    This is a plain def on purpose: the scan runs blocking commands, so it
+    must run in the threadpool and not on the event loop.
     """
     try:
         pool_service.validate_pool_name(pool_name)
         findings = pool_usage_service.investigate(pool_name)
+        template_name = "zfs/pools/export_investigate_partial.jinja"
+        if 'groups' in findings:
+            template_name = "zfs/usage_investigate_partial.jinja"
         return templates.TemplateResponse(
             request,
-            name="zfs/pools/export_investigate_partial.jinja",
+            name=template_name,
             context={
                 "pool_name": pool_name,
                 "findings": findings,
