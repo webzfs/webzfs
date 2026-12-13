@@ -21,6 +21,36 @@ from core.receive_options import recvoptions_string, validate_receive_options
 
 logger = logging.getLogger(__name__)
 
+# Values syncoid accepts for --compress, in the order shown on the job
+# form. Syncoid replaces any other value with lzo and prints a warning
+# (issue 320). The zstdmt values need Syncoid 2.3.0 or newer.
+SYNCOID_COMPRESSION_VALUES = [
+    'lz4', 'zstd-fast', 'zstd-slow', 'zstdmt-fast', 'zstdmt-slow',
+    'gzip', 'pigz-fast', 'pigz-slow', 'xz', 'lzo', 'none',
+]
+
+# Values older WebZFS versions saved that Syncoid does not accept.
+LEGACY_COMPRESSION_ALIASES = {'zstd': 'zstd-fast'}
+
+
+def normalize_compression(compress: Optional[str]) -> Optional[str]:
+    """Return the Syncoid --compress value for a stored or submitted value.
+
+    Returns None when no compression was chosen (Syncoid then uses lzo).
+
+    Raises:
+        ValueError: If the value is not one Syncoid accepts.
+    """
+    if not compress:
+        return None
+    compress = LEGACY_COMPRESSION_ALIASES.get(compress, compress)
+    if compress not in SYNCOID_COMPRESSION_VALUES:
+        raise ValueError(
+            "Invalid compression value. Must be one of: "
+            + ", ".join(SYNCOID_COMPRESSION_VALUES)
+        )
+    return compress
+
 
 class SyncoidService:
     """Service for managing syncoid replication operations"""
@@ -232,7 +262,8 @@ class SyncoidService:
             recursive: Replicate snapshots recursively
             no_sync_snap: Don't create/destroy snapshots for sync
             no_privilege_elevation: Don't use sudo/doas
-            compress: Compression algorithm (lzop, zstd, lz4, xz, gzip, pigz-fast, pigz-slow, none)
+            compress: One of SYNCOID_COMPRESSION_VALUES; the legacy value
+                      'zstd' is run as 'zstd-fast'
             source_bwlimit: Bandwidth limit for source transfer (e.g., 10M, 1G)
             target_bwlimit: Bandwidth limit for target transfer
             skip_parent: Skip parent dataset, replicate children only
@@ -297,6 +328,7 @@ class SyncoidService:
             if no_privilege_elevation:
                 cmd.append('--no-privilege-elevation')
             
+            compress = normalize_compression(compress)
             if compress:
                 cmd.extend(['--compress', compress])
             

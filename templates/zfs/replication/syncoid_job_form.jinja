@@ -159,12 +159,10 @@
                         <div>
                             <label class="form-label" for="compress">Compression</label>
                             <select name="compress" id="compress" class="form-select">
-                                <option value="" {% if not job or not job.compress %}selected{% endif %}>Default</option>
-                                <option value="lz4" {% if job and job.compress == 'lz4' %}selected{% endif %}>lz4</option>
-                                <option value="zstd" {% if job and job.compress == 'zstd' %}selected{% endif %}>zstd</option>
-                                <option value="gzip" {% if job and job.compress == 'gzip' %}selected{% endif %}>gzip</option>
-                                <option value="xz" {% if job and job.compress == 'xz' %}selected{% endif %}>xz</option>
-                                <option value="none" {% if job and job.compress == 'none' %}selected{% endif %}>none</option>
+                                <option value="" {% if not selected_compress %}selected{% endif %}>Default (lzo)</option>
+                                {% for value in compression_values %}
+                                <option value="{{ value }}" {% if value == selected_compress %}selected{% endif %}>{{ value }}{% if value.startswith('zstdmt') %} (Syncoid 2.3.0+){% endif %}</option>
+                                {% endfor %}
                             </select>
                         </div>
                         <div>

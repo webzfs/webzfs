@@ -10,7 +10,11 @@ import platform
 import threading
 from config.templates import templates
 from services.zfs_replication import ZFSReplicationService, ReplicationType, CompressionMethod
-from services.syncoid import SyncoidService
+from services.syncoid import (
+    SyncoidService,
+    SYNCOID_COMPRESSION_VALUES,
+    normalize_compression,
+)
 from services.zfs_dataset import ZFSDatasetService
 from services.zfs_snapshot import ZFSSnapshotService
 from services.ssh_connection import SSHConnectionService
@@ -1148,6 +1152,21 @@ def _target_form_parts(job):
     return full_target, ""
 
 
+def _compression_form_context(job) -> dict:
+    """Compression select options and the selected value for the job form.
+
+    A job saved with the legacy value 'zstd' shows 'zstd-fast' selected.
+    """
+    try:
+        selected_compress = normalize_compression((job or {}).get("compress")) or ""
+    except ValueError:
+        selected_compress = ""
+    return {
+        "compression_values": SYNCOID_COMPRESSION_VALUES,
+        "selected_compress": selected_compress,
+    }
+
+
 def _parse_job_form_error(request: Request, error: str, job=None):
     """Render the job form again with an error message."""
     target_parent, target_child = _target_form_parts(job)
@@ -1155,6 +1174,7 @@ def _parse_job_form_error(request: Request, error: str, job=None):
         request,
         name="zfs/replication/syncoid_job_form.jinja",
         context={
+            **_compression_form_context(job),
             "job": job,
             "target_parent": target_parent,
             "target_child": target_child,
@@ -1174,6 +1194,7 @@ async def syncoid_job_create_form(request: Request):
         request,
         name="zfs/replication/syncoid_job_form.jinja",
         context={
+            **_compression_form_context(None),
             "job": None,
             "target_parent": "",
             "target_child": "",
@@ -1199,6 +1220,7 @@ async def syncoid_job_edit_form(request: Request, job_id: int):
         request,
         name="zfs/replication/syncoid_job_form.jinja",
         context={
+            **_compression_form_context(job),
             "job": job,
             "target_parent": target_parent,
             "target_child": target_child,
@@ -1281,6 +1303,10 @@ async def syncoid_job_save(
     }
 
     try:
+        # Only values Syncoid accepts are stored (issue 320).
+        compress = normalize_compression(compress.strip()) or ""
+        form_job["compress"] = compress or None
+
         schedule = schedule.strip()
         is_valid, schedule_error = validate_cron_expression(schedule)
         if not is_valid:
