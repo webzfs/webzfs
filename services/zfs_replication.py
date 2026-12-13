@@ -23,6 +23,7 @@ from core.receive_options import (
 from services.zfs_snapshot import ZFSSnapshotService
 from services.zfs_dataset import ZFSDatasetService
 from services.audit_logger import audit_logger
+from services.replication_cancel import describe_process
 from services.ssh_connection import (
     HostKeyVerificationError,
     SSHConnectionService,
@@ -513,8 +514,9 @@ class ZFSReplicationService:
                         "abort and remove the partially received dataset."
                     )
 
-            # Update execution record with failure
-            self.storage.update_execution_record(
+            # Update execution record with failure. The stored status is
+            # 'cancelled' when a user cancelled the run (issue 318).
+            final_status = self.storage.update_execution_record(
                 execution_id=execution_id,
                 status='failure',
                 completed_at=end_time.isoformat(),
@@ -534,9 +536,24 @@ class ZFSReplicationService:
                 replication_type=replication_type.value,
                 resumable=resumable,
                 resume_token_recorded=bool(resume_token),
+                cancelled=(final_status == 'cancelled'),
                 error=error_message,
             )
-            
+
+            # A cancel is a user action, so no failure notification is sent.
+            if final_status == 'cancelled':
+                return {
+                    'status': 'cancelled',
+                    'source': source,
+                    'target': target,
+                    'started_at': start_time.isoformat(),
+                    'completed_at': end_time.isoformat(),
+                    'duration_seconds': duration,
+                    'error': error_message,
+                    'execution_id': execution_id,
+                    'warnings': warnings
+                }
+
             # Send failure notification
             notification_result = self.email.send_job_failure_notification(
                 job_name=job_name or f"{source} → {target}",
@@ -1433,6 +1450,21 @@ class ZFSReplicationService:
         
         return bytes_transferred
     
+    def _record_processes(self, execution_id: int, processes: List[Any]) -> None:
+        """Store the send and receive processes on the execution record.
+
+        The cancel function uses the record to stop the transfer from any
+        web worker (issue 318). A failure to record must not stop the
+        transfer.
+        """
+        try:
+            self.storage.set_execution_processes(
+                execution_id,
+                [describe_process(process.pid) for process in processes]
+            )
+        except Exception:
+            pass
+
     def _execute_local_replication(
         self, send_cmd: List[str], receive_cmd: List[str], execution_id: int
     ) -> Dict[str, Any]:
@@ -1464,7 +1496,8 @@ class ZFSReplicationService:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE
         )
-        
+        self._record_processes(execution_id, [send_process, receive_process])
+
         # Pump the stream through this process, recording progress updates
         bytes_transferred = self._pump_with_progress(
             send_process, receive_process, execution_id, total_bytes
@@ -1556,7 +1589,8 @@ class ZFSReplicationService:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE
         )
-        
+        self._record_processes(execution_id, [send_process, ssh_process])
+
         # Pump the stream through this process, recording progress updates
         bytes_transferred = self._pump_with_progress(
             send_process, ssh_process, execution_id, total_bytes

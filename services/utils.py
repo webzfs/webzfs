@@ -97,6 +97,9 @@ PRIVILEGED_COMMANDS = {
     'lsns', 'findmnt',
     # Crontab
     'crontab',
+    # Stop the processes of a cancelled replication (issue 318). On Linux
+    # these run through sudo and belong to root.
+    'kill',
     # Log reading (support bundle / syslog collection). On Linux the
     # webzfs user cannot read /var/log/messages, /var/log/syslog, or the
     # kernel ring buffer without elevated privileges.

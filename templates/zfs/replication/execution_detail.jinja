@@ -18,12 +18,29 @@
                 <span class="badge-success">Completed</span>
             {% elif execution.status == 'failure' %}
                 <span class="badge-danger">Failed</span>
+            {% elif execution.status == 'cancelled' %}
+                <span class="badge-warning">Cancelled</span>
             {% endif %}
         </div>
-        {% if execution.status == 'running' %}
+        {# Issue 318: the confirmation is the shared modal. An inline
+           onsubmit confirm() does not stop an htmx-boosted form, so these
+           forms are not boosted and are submitted only by the modal. #}
+        {% if execution.status == 'running' and process_alive %}
+        <form method="post" action="/zfs/replication/history/{{ execution.id }}/cancel"
+              id="form-cancel-execution-{{ execution.id }}" hx-boost="false">
+            <button type="button" class="btn-danger btn-sm inline-flex items-center gap-2"
+                    onclick="showConfirm('confirm-cancel-execution-{{ execution.id }}')">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                </svg>
+                Cancel Replication
+            </button>
+        </form>
+        {% elif execution.status == 'running' %}
         <form method="post" action="/zfs/replication/history/{{ execution.id }}/mark-failed"
-              onsubmit="return confirm('Are you sure you want to mark this execution as failed? Only do this if the replication process is no longer running.');">
-            <button type="submit" class="btn-danger btn-sm inline-flex items-center gap-2">
+              id="form-mark-failed-{{ execution.id }}" hx-boost="false">
+            <button type="button" class="btn-danger btn-sm inline-flex items-center gap-2"
+                    onclick="showConfirm('confirm-mark-failed-{{ execution.id }}')">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
                 </svg>
@@ -32,6 +49,26 @@
         </form>
         {% endif %}
     </div>
+
+    {% if execution.status == 'running' and process_alive %}
+    {% set id = 'confirm-cancel-execution-' ~ execution.id|string %}
+    {% set title = 'Cancel Replication' %}
+    {% set message = 'Stop this replication? The send and receive processes are stopped immediately. A resumable receive keeps the data that was transferred. Other transfers start again from the beginning on the next run.' %}
+    {% set confirm_text = 'Cancel Replication' %}
+    {% set cancel_text = 'Keep Running' %}
+    {% set confirm_class = 'danger' %}
+    {% set confirm_action = 'document.getElementById("form-cancel-execution-' ~ execution.id|string ~ '").submit()' %}
+    {% include 'partials/confirm.jinja' %}
+    {% elif execution.status == 'running' %}
+    {% set id = 'confirm-mark-failed-' ~ execution.id|string %}
+    {% set title = 'Mark Execution as Failed' %}
+    {% set message = 'No running process was found for this execution. Mark it as failed? This only changes the history record and does not stop a process.' %}
+    {% set confirm_text = 'Mark as Failed' %}
+    {% set cancel_text = 'Cancel' %}
+    {% set confirm_class = 'danger' %}
+    {% set confirm_action = 'document.getElementById("form-mark-failed-' ~ execution.id|string ~ '").submit()' %}
+    {% include 'partials/confirm.jinja' %}
+    {% endif %}
 
     {% if request.query_params.get('message') %}
     <div class="card mb-6 border border-success-900/30 bg-success-900/10">
@@ -111,6 +148,7 @@
     {% set title = 'Discard Resumable Receive State' %}
     {% set message = 'Run zfs receive -A on ' ~ execution.receive_resume_target ~ '? This destroys the partially received dataset on the receiving side and cannot be undone.' %}
     {% set confirm_text = 'Discard State' %}
+    {% set cancel_text = 'Cancel' %}
     {% set confirm_class = 'danger' %}
     {% set confirm_action = 'document.getElementById("form-discard-resume-' ~ execution.id|string ~ '").submit()' %}
     {% include 'partials/confirm.jinja' %}
@@ -224,6 +262,18 @@
             <div id="live-progress" class="p-4 bg-bg-elevated-2 rounded-lg">
                 <p class="text-text-secondary">Connecting to progress stream...</p>
             </div>
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Cancel note (if cancelled by a user) -->
+    {% if execution.status == 'cancelled' %}
+    <div class="card mb-6">
+        <div class="px-6 py-4 border-b border-border-subtle">
+            <h2 class="text-xl font-semibold text-warning-400">Cancelled</h2>
+        </div>
+        <div class="p-6">
+            <pre class="bg-bg-elevated-2 rounded-lg p-4 text-sm font-mono text-text-secondary whitespace-pre-wrap overflow-x-auto border border-border-default">{{ execution.error_message or 'Cancelled by a user.' }}</pre>
         </div>
     </div>
     {% endif %}

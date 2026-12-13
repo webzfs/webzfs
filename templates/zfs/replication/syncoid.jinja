@@ -28,6 +28,8 @@
     </div>
 
     <!-- Messages -->
+    {# Routes redirect here with ?error=...; bind it so it is shown. #}
+    {% set error = error or request.query_params.get('error') %}
     {% if error %}
         <div id="error-message" class="bg-danger-900/30 border border-danger-700 text-danger-400 px-4 py-3 rounded-lg mb-6 flex items-center">
             <svg class="w-5 h-5 mr-2 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -117,14 +119,22 @@
                                 {% if job.last_run %}{{ job.last_run[:16]|replace('T', ' ') }}{% else %}Never{% endif %}
                             </td>
                             <td class="px-4 py-3 whitespace-nowrap text-sm">
-                                {% if not job.enabled %}
+                                {% if job.running_execution_id %}
+                                    <a href="/zfs/replication/history/{{ job.running_execution_id }}" class="badge-warning text-xs animate-pulse" title="Open the running execution. It can be cancelled there.">Running</a>
+                                    {% if job.last_status == 'skipped' %}
+                                    <div class="text-xs text-text-tertiary mt-1">A later run was skipped because this run is still active.</div>
+                                    {% endif %}
+                                {% elif not job.enabled %}
                                     <span class="badge-warning text-xs">Disabled</span>
                                 {% elif job.last_status == 'success' %}
                                     <span class="badge-success text-xs">Success</span>
                                 {% elif job.last_status == 'failure' %}
                                     <span class="badge-danger text-xs">Failed</span>
+                                {% elif job.last_status == 'cancelled' %}
+                                    <span class="badge-warning text-xs">Cancelled</span>
                                 {% elif job.last_status == 'skipped' %}
-                                    <span class="badge-warning text-xs">Skipped</span>
+                                    <span class="badge-warning text-xs" title="The previous run of this job was still active when this run was due.">Skipped</span>
+                                    <div class="text-xs text-text-tertiary mt-1">Previous run was still active.</div>
                                 {% else %}
                                     <span class="badge-info text-xs">Scheduled</span>
                                 {% endif %}
@@ -161,7 +171,7 @@
                                         </button>
                                     </form>
                                     {% endif %}
-                                    <form method="post" action="/zfs/replication/syncoid/jobs/{{ job.id }}/delete" class="inline-flex" data-confirm="Delete scheduled job {{ job.name }}?" onsubmit="return confirm(this.dataset.confirm);">
+                                    <form method="post" action="/zfs/replication/syncoid/jobs/{{ job.id }}/delete" class="inline-flex" hx-boost="false" data-confirm="Delete scheduled job {{ job.name }}?" onsubmit="return confirm(this.dataset.confirm);">
                                         <button type="submit" class="text-danger-400 hover:text-danger-300 transition-colors" title="Delete">
                                             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>

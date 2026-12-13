@@ -49,6 +49,7 @@
             <div class="flex items-center gap-3">
                 {% if caps.all_pools_flag %}
                 <form method="post" action="/utils/scrub/all" class="inline"
+                      hx-boost="false"
                       onsubmit="return confirm('Start a scrub on ALL imported pools? This can put considerable load and memory pressure on the system.');">
                     <button type="submit"
                             class="text-xs px-2 py-1 rounded border border-border-subtle text-text-secondary hover:text-primary-400 hover:border-primary-400 transition-colors"

@@ -251,6 +251,7 @@ class SyncoidService:
         debug: bool = False,
         quiet: bool = False,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        process_callback: Optional[Callable[[int], None]] = None,
         **additional_options
     ) -> Dict[str, Any]:
         """
@@ -299,6 +300,10 @@ class SyncoidService:
                 parsed from the pv progress lines syncoid writes to
                 stderr. When provided, stderr is streamed instead of
                 buffered so progress is reported live.
+            process_callback: Optional callable invoked with the PID of
+                the started syncoid process (the sudo process on Linux).
+                The scheduled job runner stores the PID so the run can
+                be cancelled (issue 318).
             **additional_options: Additional syncoid options
             
         Returns:
@@ -423,7 +428,9 @@ class SyncoidService:
             # Execute through a single seam so the privilege model can be
             # changed in one place (planned least-privilege work will run
             # syncoid as the webzfs user instead of via sudo).
-            result, display_command = self._run_syncoid(cmd, progress_callback)
+            result, display_command = self._run_syncoid(
+                cmd, progress_callback, process_callback
+            )
             
             # Parse output for stats
             stats = self._parse_syncoid_output(result.stdout, result.stderr)
@@ -475,6 +482,7 @@ class SyncoidService:
         self,
         cmd: List[str],
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        process_callback: Optional[Callable[[int], None]] = None,
     ) -> tuple:
         """
         Execute a syncoid command with the current privilege policy.
@@ -503,7 +511,8 @@ class SyncoidService:
         Args:
             cmd: The syncoid command and arguments (without sudo)
             progress_callback: Optional progress consumer.
-            
+            process_callback: Optional consumer of the started process PID.
+
         Returns:
             Tuple of (CompletedProcess, display_command) where
             display_command is the shell-quoted representation of the
@@ -514,13 +523,30 @@ class SyncoidService:
         full_cmd = build_privileged_command(cmd)
         env = self._build_syncoid_environment()
         
+        def report_process(pid: int) -> None:
+            """Give the PID to the caller. A failure must not stop the run."""
+            if not process_callback:
+                return
+            try:
+                process_callback(pid)
+            except Exception:
+                pass
+
         if not progress_callback:
-            result = subprocess.run(
+            process = subprocess.Popen(
                 full_cmd,
-                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                capture_output=True,
                 env=env
+            )
+            report_process(process.pid)
+            stdout_text, stderr_text = process.communicate()
+            result = subprocess.CompletedProcess(
+                args=full_cmd,
+                returncode=process.returncode,
+                stdout=stdout_text,
+                stderr=stderr_text
             )
             # Report the actual executed argv (including sudo when used)
             # so troubleshooting reflects the real execution identity.
@@ -539,7 +565,8 @@ class SyncoidService:
             # The child holds its own copy of the slave end; close ours
             # so reads on the master end see EOF when the child exits.
             os.close(slave_fd)
-        
+        report_process(process.pid)
+
         stderr_lines: List[str] = []
         
         def consume_stderr() -> None:

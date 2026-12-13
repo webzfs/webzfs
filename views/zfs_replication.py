@@ -8,7 +8,10 @@ from typing import Annotated, Optional, Dict
 import json
 import platform
 import threading
+from urllib.parse import quote
 from config.templates import templates
+from services.audit_logger import audit_logger
+from services.replication_cancel import cancel_execution, is_execution_alive
 from services.zfs_replication import ZFSReplicationService, ReplicationType, CompressionMethod
 from services.syncoid import (
     SyncoidService,
@@ -581,6 +584,8 @@ async def execution_detail(request: Request, execution_id: int):
             name="zfs/replication/execution_detail.jinja",
             context={
                 "execution": execution,
+                # Decides between Cancel Replication and Mark as Failed.
+                "process_alive": is_execution_alive(execution),
                 "page_title": f"Execution #{execution_id}"
             }
         )
@@ -600,9 +605,24 @@ async def mark_execution_failed(request: Request, execution_id: int):
     """Mark a running execution as failed.
 
     Used to clean up stale executions where the background thread
-    crashed or the application was restarted mid-replication.
+    crashed or the application was restarted mid-replication. This
+    route does not stop a process, so it refuses when the replication
+    processes are still alive; the cancel route is used for that.
     """
     try:
+        execution = replication_service.get_execution_detail(execution_id)
+        if execution and is_execution_alive(execution):
+            return RedirectResponse(
+                url=(
+                    f"/zfs/replication/history/{execution_id}?error="
+                    + quote(
+                        "The replication process is still running. "
+                        "Use Cancel Replication to stop it."
+                    )
+                ),
+                status_code=303
+            )
+
         success = replication_service.storage.mark_execution_failed(
             execution_id=execution_id,
             error_message=(
@@ -626,6 +646,41 @@ async def mark_execution_failed(request: Request, execution_id: int):
             url=f"/zfs/replication/history/{execution_id}?error={str(e)}",
             status_code=303
         )
+
+
+@router.post("/history/{execution_id}/cancel", response_class=HTMLResponse)
+def cancel_execution_route(
+    request: Request,
+    execution_id: int,
+    user: Annotated[str, Depends(get_current_user)],
+):
+    """Stop the processes of a running execution (issue 318).
+
+    This is a plain def because the cancel waits for the processes to
+    stop, which can take several seconds.
+    """
+    detail_url = f"/zfs/replication/history/{execution_id}"
+    try:
+        result = cancel_execution(replication_service.storage, execution_id, user)
+    except Exception as cancel_error:
+        result = {'success': False, 'error': str(cancel_error)}
+
+    audit_logger.log_zfs_operation(
+        user, 'replication_cancel',
+        success=bool(result.get('success')),
+        execution_id=execution_id,
+        error=result.get('error') or '',
+    )
+
+    if result.get('success'):
+        return RedirectResponse(
+            url=f"{detail_url}?message=" + quote("Replication cancelled"),
+            status_code=303
+        )
+    return RedirectResponse(
+        url=f"{detail_url}?error=" + quote(result.get('error') or 'Cancel failed'),
+        status_code=303
+    )
 
 
 @router.post("/history/{execution_id}/delete", response_class=HTMLResponse)
@@ -1083,10 +1138,23 @@ async def test_notifications(request: Request):
 
 # Scheduled Syncoid Jobs (issue #194)
 
+def _running_execution_ids():
+    """Map a Syncoid job ID to the ID of its execution that is running now."""
+    running = {}
+    for execution in storage_service.get_active_executions():
+        job_key = str(execution.get('job_id') or '')
+        if job_key.startswith('syncoid-') and job_key[8:].isdigit():
+            # Active executions are sorted newest first; keep the newest.
+            running.setdefault(int(job_key[8:]), execution['id'])
+    return running
+
+
 def _annotate_jobs(jobs):
     """Add display fields (connection name, schedule label, next run) to jobs."""
     connections = {c['id']: c for c in ssh_service.list_connections()}
+    running = _running_execution_ids()
     for job in jobs:
+        job['running_execution_id'] = running.get(job.get('id'))
         connection = connections.get(job.get('ssh_connection_id'))
         job['connection_name'] = connection['name'] if connection else None
         job['connection_missing'] = bool(
@@ -1514,7 +1582,30 @@ async def syncoid_job_run_now(request: Request, job_id: int):
                 status_code=303
             )
 
-        from services.syncoid_runner import run_syncoid_job
+        from services.syncoid_runner import is_job_running, run_syncoid_job
+
+        # A run that is still active keeps the job lock, so a new run
+        # would only be recorded as skipped. Tell the user and show the
+        # active execution, where the run can be cancelled (issue 318).
+        if is_job_running(job_id):
+            running_id = _running_execution_ids().get(job_id)
+            still_running = (
+                f"Job '{job['name']}' is still running. Wait until it "
+                "completes or cancel it before you start it again."
+            )
+            if running_id:
+                return RedirectResponse(
+                    url=(
+                        f"/zfs/replication/history/{running_id}?error="
+                        + quote(still_running)
+                    ),
+                    status_code=303
+                )
+            return RedirectResponse(
+                url="/zfs/replication/syncoid?error=" + quote(still_running),
+                status_code=303
+            )
+
         thread = threading.Thread(
             target=run_syncoid_job,
             kwargs={"job_id": job_id, "trigger": "manual"},
