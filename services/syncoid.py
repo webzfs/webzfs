@@ -93,6 +93,7 @@ class SyncoidService:
         '/usr/bin/syncoid',          # Linux package manager location
         '/usr/sbin/syncoid',         # Alternative Linux location
         '/usr/local/sbin/syncoid',   # Alternative FreeBSD/local location
+        '/usr/pkg/bin/syncoid',      # NetBSD, link made by install_netbsd.sh
     ]
     
     def __init__(self):
@@ -468,7 +469,9 @@ class SyncoidService:
         """
         standard_paths = [
             '/usr/local/sbin', '/usr/local/bin',
-            '/usr/sbin', '/usr/bin', '/sbin', '/bin'
+            '/usr/sbin', '/usr/bin', '/sbin', '/bin',
+            # NetBSD packages (perl, pv, mbuffer, lzop) are in /usr/pkg.
+            '/usr/pkg/sbin', '/usr/pkg/bin'
         ]
         env = dict(os.environ)
         path_parts = [p for p in env.get('PATH', '').split(':') if p]

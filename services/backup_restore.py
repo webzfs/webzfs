@@ -44,7 +44,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
-from services.utils import is_bsd, run_privileged_command
+from services.utils import run_privileged_command
 
 
 logger = logging.getLogger(__name__)
@@ -84,9 +84,9 @@ def _ssh_keys_dir() -> Path:
 
 def _sanoid_config_path() -> Path:
     """Return the platform-appropriate sanoid.conf path."""
-    if is_bsd():
-        return Path("/usr/local/etc/sanoid/sanoid.conf")
-    return Path("/etc/sanoid/sanoid.conf")
+    # Deferred import keeps this module's import order unchanged.
+    from services.sanoid import SanoidService
+    return SanoidService.default_config_path()
 
 
 # Files we recognise inside the user config directory. Each entry is the

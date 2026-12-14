@@ -271,6 +271,30 @@ done
 printf "${GREEN}✓${NC} Application files updated\n"
 echo
 
+# Make the system ready for Sanoid and Syncoid. WebZFS does not install
+# them on NetBSD; the administrator does. This mirrors the same steps in
+# install_netbsd.sh. The /opt/sanoid check below is for installations made
+# by an older installer, which cloned Sanoid to that directory.
+#
+# The scripts start with "#!/usr/bin/perl". The NetBSD perl package
+# installs /usr/pkg/bin/perl only, so without this link the scripts
+# cannot be started.
+if [ -x /usr/pkg/bin/perl ] && [ ! -e /usr/bin/perl ]; then
+    ln -s /usr/pkg/bin/perl /usr/bin/perl
+    printf "${GREEN}✓${NC} Created /usr/bin/perl symlink\n"
+fi
+
+# Sanoid stops if sanoid.defaults.conf or sanoid.conf is absent from
+# /etc/sanoid. An existing file is not changed.
+mkdir -p /etc/sanoid
+if [ ! -f /etc/sanoid/sanoid.defaults.conf ] && [ -f /opt/sanoid/sanoid.defaults.conf ]; then
+    cp /opt/sanoid/sanoid.defaults.conf /etc/sanoid/sanoid.defaults.conf
+    printf "${GREEN}✓${NC} Installed /etc/sanoid/sanoid.defaults.conf\n"
+fi
+if [ ! -f /etc/sanoid/sanoid.conf ]; then
+    : > /etc/sanoid/sanoid.conf
+fi
+
 # Pre-create JSON data files that newer versions introduced.
 #
 # FileStorageService and SMARTMonitoringService create these on first

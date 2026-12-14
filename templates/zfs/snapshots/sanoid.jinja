@@ -89,7 +89,33 @@
             </div>
             {% endif %}
         </div>
-        
+
+        {% if status.installed and status.defaults_missing_path %}
+        <div class="alert-warning mb-4 text-sm">
+            Sanoid cannot run: <span class="font-mono">{{ status.defaults_missing_path }}</span> is missing.
+            Copy <span class="font-mono">sanoid.defaults.conf</span> from the Sanoid source to that location.
+        </div>
+        {% endif %}
+
+        {% if status.installed and schedule %}
+        <div class="card-nested mb-4">
+            <div class="text-text-tertiary text-xs uppercase mb-1">Snapshot Schedule</div>
+            {% if schedule.state == 'managed' %}
+            <span class="badge-success">Managed by WebZFS</span>
+            <span class="text-text-secondary text-sm ml-2">WebZFS runs <span class="font-mono">sanoid --cron</span> every 15 minutes through {{ schedule.backend }}.</span>
+            {% if schedule.error %}
+            <div class="text-danger-400 text-sm mt-2">The schedule was not registered: {{ schedule.error }}</div>
+            {% endif %}
+            {% elif schedule.state == 'external' %}
+            <span class="badge-info">External</span>
+            <span class="text-text-secondary text-sm ml-2">A schedule outside WebZFS runs Sanoid ({{ schedule.detail }}). WebZFS does not add a second schedule.</span>
+            {% else %}
+            <span class="badge-warning">Not Scheduled</span>
+            <span class="text-text-secondary text-sm ml-2">{{ schedule.detail }}. WebZFS adds the schedule when the first dataset is added.</span>
+            {% endif %}
+        </div>
+        {% endif %}
+
         {% if status.installed %}
         <div class="flex flex-wrap gap-2">
             <form method="post" action="/zfs/snapshots/sanoid/run" class="inline">
@@ -319,8 +345,9 @@
             <div class="text-sm">
                 <strong class="text-info-400">About Sanoid:</strong>
                 <span class="text-text-secondary">Sanoid is a policy-driven snapshot management tool that automatically creates 
-                and prunes ZFS snapshots according to defined retention policies. It runs via cron and ensures consistent, 
-                automated backup protection for your datasets.</span>
+                and prunes ZFS snapshots according to defined retention policies. When at least one dataset is configured,
+                WebZFS schedules Sanoid with the operating system scheduler (a systemd timer on Linux, the root crontab on
+                FreeBSD and NetBSD). The Snapshot Schedule field above shows the current state.</span>
             </div>
         </div>
     </div>

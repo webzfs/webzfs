@@ -4,12 +4,13 @@ Manages sanoid configuration for automated ZFS snapshot scheduling
 """
 import io
 import os
+import re
 import subprocess
 import configparser
 from typing import Dict, List, Any, Optional
 from pathlib import Path
 
-from services.utils import run_privileged_command, is_freebsd, is_bsd, is_linux
+from services.utils import run_privileged_command, is_freebsd, is_netbsd, is_bsd, is_linux
 from services.file import save_file
 
 
@@ -17,14 +18,24 @@ class SanoidService:
     """Service for managing Sanoid snapshot scheduling"""
     
     # Platform-aware config paths
-    # FreeBSD/BSD: pkg installs to /usr/local/etc/sanoid/
+    # FreeBSD: the package is built to read /usr/local/etc/sanoid/
     # Linux: packages install to /etc/sanoid/
+    # NetBSD: install_netbsd.sh installs Sanoid from the git repository.
+    # That Sanoid is not patched and reads its default directory,
+    # /etc/sanoid/, so NetBSD uses the same path as Linux.
     # Note: Debian's sanoid package does not create /etc/sanoid/ or
     # sanoid.conf. The defaults file lives at
     # /usr/share/sanoid/sanoid.defaults.conf and is used directly by the
     # packaged sanoid executable, so WebZFS does not need to manage it.
     SANOID_CONF_LINUX = "/etc/sanoid/sanoid.conf"
-    SANOID_CONF_BSD = "/usr/local/etc/sanoid/sanoid.conf"
+    SANOID_CONF_FREEBSD = "/usr/local/etc/sanoid/sanoid.conf"
+
+    @classmethod
+    def default_config_path(cls) -> Path:
+        """Return the sanoid.conf path that Sanoid reads on this platform."""
+        if is_freebsd():
+            return Path(cls.SANOID_CONF_FREEBSD)
+        return Path(cls.SANOID_CONF_LINUX)
     
     # Common paths where sanoid might be installed
     COMMON_PATHS = [
@@ -32,14 +43,28 @@ class SanoidService:
         '/usr/bin/sanoid',          # Linux package manager location
         '/usr/sbin/sanoid',         # Alternative Linux location
         '/usr/local/sbin/sanoid',   # Alternative FreeBSD/local location
+        '/usr/pkg/bin/sanoid',      # NetBSD, link made by install_netbsd.sh
     ]
     
+    # Schedule of the WebZFS-managed 'sanoid --cron' task. Sanoid decides
+    # on each run which snapshots are due, so one fixed schedule is
+    # sufficient for all policies. 15 minutes is the interval of the
+    # systemd timer that the Sanoid project supplies.
+    CRON_SCHEDULE = "*/15 * * * *"
+    CRON_TASK_ID = "cron"
+
+    # Locations where an administrator or a package can install a cron
+    # entry for Sanoid outside WebZFS.
+    EXTERNAL_CRON_FILES = ['/etc/crontab']
+    EXTERNAL_CRON_DIRS = ['/etc/cron.d', '/usr/local/etc/cron.d']
+
+    # Directories that a cron environment can omit from PATH. Sanoid
+    # needs them to find zfs and perl.
+    EXTRA_PATH = "/sbin:/usr/sbin:/usr/local/bin:/usr/local/sbin:/usr/pkg/bin:/usr/pkg/sbin"
+
     def __init__(self):
-        if is_bsd():
-            self.config_path = Path(self.SANOID_CONF_BSD)
-        else:
-            self.config_path = Path(self.SANOID_CONF_LINUX)
-        
+        self.config_path = self.default_config_path()
+
         self.sanoid_path = self._find_sanoid_path()
     
     def _write_config(self, config: configparser.ConfigParser) -> None:
@@ -401,6 +426,138 @@ class SanoidService:
         except Exception as e:
             raise Exception(f"Failed to run sanoid: {str(e)}")
     
+    def run_cron(self) -> subprocess.CompletedProcess:
+        """
+        Run 'sanoid --cron' one time. The scheduled task calls this.
+
+        Sanoid takes the snapshots that are due and prunes the snapshots
+        that are expired. TZ is set to UTC, as the Sanoid documentation
+        recommends, so that a daylight saving time change does not cause
+        snapshot name collisions.
+
+        Returns:
+            The completed process. The caller examines returncode.
+        """
+        if not self.sanoid_path:
+            self.sanoid_path = self._find_sanoid_path()
+
+        if not self.sanoid_path:
+            raise Exception("sanoid binary not found")
+
+        environment = dict(os.environ)
+        environment['TZ'] = 'UTC'
+        environment['PATH'] = f"{environment.get('PATH', '/usr/bin:/bin')}:{self.EXTRA_PATH}"
+
+        return run_privileged_command(
+            [self.sanoid_path, '--cron'],
+            check=False,
+            env=environment,
+        )
+
+    @staticmethod
+    def _has_sanoid_cron_line(text: str) -> bool:
+        """Return True if cron text contains an active line that runs Sanoid."""
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            if re.search(r'\bsanoid\b', line) and (
+                '--cron' in line or '--take-snapshots' in line
+            ):
+                return True
+        return False
+
+    def find_external_schedule(self) -> str:
+        """
+        Find a Sanoid schedule that WebZFS does not manage.
+
+        Checks the systemd timer from the Sanoid package (Linux), the
+        system cron files, and the root crontab outside the WebZFS block
+        (BSD). WebZFS must not add its own schedule when one of these is
+        present, because Sanoid would then be run by two schedulers.
+
+        Returns:
+            A short description of the schedule, or an empty string.
+        """
+        if is_linux():
+            try:
+                result = subprocess.run(
+                    ['systemctl', 'is-enabled', 'sanoid.timer'],
+                    capture_output=True,
+                    text=True,
+                    timeout=10
+                )
+                if result.stdout.strip() == 'enabled':
+                    return "systemd timer sanoid.timer"
+            except Exception:
+                pass
+
+        cron_files = [Path(path) for path in self.EXTERNAL_CRON_FILES]
+        for directory in self.EXTERNAL_CRON_DIRS:
+            try:
+                cron_files.extend(sorted(Path(directory).iterdir()))
+            except OSError:
+                continue
+
+        for cron_file in cron_files:
+            try:
+                if not cron_file.is_file():
+                    continue
+                text = cron_file.read_text(errors='replace')
+            except OSError:
+                continue
+            if self._has_sanoid_cron_line(text):
+                return f"cron file {cron_file}"
+
+        if is_bsd():
+            # Deferred import: job_scheduler imports this module.
+            from services.job_scheduler import TaskScheduler
+            if self._has_sanoid_cron_line(TaskScheduler().unmanaged_crontab_text()):
+                return "root crontab"
+
+        return ""
+
+    def get_schedule_state(self) -> Dict[str, str]:
+        """
+        Report how 'sanoid --cron' is scheduled on this system.
+
+        Returns:
+            Dictionary with a state and a detail text. The states are:
+            external  a schedule outside WebZFS runs Sanoid
+            managed   WebZFS must schedule Sanoid
+            inactive  no schedule is necessary
+        """
+        external = self.find_external_schedule()
+        if external:
+            return {'state': 'external', 'detail': external}
+
+        if not self.sanoid_path:
+            self.sanoid_path = self._find_sanoid_path()
+        if not self.sanoid_path:
+            return {'state': 'inactive', 'detail': 'Sanoid is not installed'}
+
+        try:
+            datasets = self.get_datasets()
+        except Exception:
+            return {'state': 'inactive', 'detail': 'The Sanoid configuration cannot be read'}
+        if not datasets:
+            return {'state': 'inactive', 'detail': 'No datasets are configured'}
+
+        return {'state': 'managed', 'detail': self.CRON_SCHEDULE}
+
+    def _missing_defaults_path(self) -> str:
+        """
+        Return the path of sanoid.defaults.conf if it is necessary and absent.
+
+        Only NetBSD is checked. There the administrator installs Sanoid
+        from source and must copy the defaults file, and Sanoid stops
+        without it. The packages on Linux and FreeBSD supply the file.
+        """
+        if not is_netbsd():
+            return ""
+        defaults_path = self.config_path.parent / "sanoid.defaults.conf"
+        return "" if defaults_path.exists() else str(defaults_path)
+
     def check_sanoid_status(self) -> Dict[str, Any]:
         """
         Check if sanoid is installed and get its status.
@@ -444,7 +601,8 @@ class SanoidService:
                 'path': sanoid_path,
                 'version': version,
                 'config_exists': self.config_path.exists(),
-                'config_path': str(self.config_path)
+                'config_path': str(self.config_path),
+                'defaults_missing_path': self._missing_defaults_path()
             }
             
         except Exception as e:
