@@ -52,6 +52,8 @@ sudo ./install_linux_cockpit.sh
 
 Install the packages in the Prerequisites section of [README.md](README.md) before you run an installation script on Linux. The Linux script asks you to confirm this before it makes changes. The FreeBSD and NetBSD scripts install their system packages with `pkg` and `pkgin`.
 
+WebZFS on Linux supports systemd only. The Linux installation and update scripts check for systemd before they make changes. On a host without systemd the installation script shows a warning and asks if you want to continue. If you continue, the script does not create a service. Start WebZFS with `sudo /opt/webzfs/start_webzfs_manually_because_I_dont_like_systemd.sh`. This script starts WebZFS in the foreground as user `webzfs`. With the `--daemon` argument it starts WebZFS in the background, writes the output to `/opt/webzfs/.config/webzfs/logs/webzfs_manual_start.log` and prints the command that stops it. To start WebZFS at boot, call the script with `--daemon` from your init system. Scheduled tasks, the System Services page and the ZED start and stop buttons do not operate without systemd. On such a host the Scheduling card on the Utilities page is shown as not available and the Scheduling page does not open. The update script cannot stop or start WebZFS without systemd; stop WebZFS before you run it.
+
 The installation scripts will:
 1. Check for required dependencies (Python 3.12+)
 2. Create the `webzfs` system user (Linux Only). On FreeBSD and NetBSD, WebZFS runs as root because PAM authentication requires it.
@@ -471,17 +473,6 @@ python3 --version
 # Install Python 3.12+ using your package manager
 ```
 
-**Problem: Node.js not found or too old (development only)**
-
-Node.js is not needed to install or update WebZFS. It is only needed to rebuild `static/css/styles.css` during development.
-
-```bash
-# Check Node.js version
-node --version
-
-# Install Node.js v22+ from your package manager or https://nodejs.org
-```
-
 **Problem: Virtual environment creation fails**
 
 ```bash
@@ -491,17 +482,6 @@ sudo dnf install python3              # RHEL/Fedora
 
 # On FreeBSD, ensure pip is installed
 sudo pkg install py312-pip
-```
-
-**Problem: npm install fails (development only)**
-
-```bash
-# Clear npm cache
-npm cache clean --force
-
-# Remove node_modules and try again
-rm -rf node_modules package-lock.json
-npm install
 ```
 
 ### Runtime Issues

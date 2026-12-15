@@ -17,12 +17,16 @@ systemd timers or crontab block never diverge.
 import threading
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, Form, Request
+from fastapi import APIRouter, Body, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from auth.dependencies import get_current_user
 from config.templates import templates
-from services.job_scheduler import TaskScheduler, TASK_TYPE_LABELS
+from services.job_scheduler import (
+    TaskScheduler,
+    TASK_TYPE_LABELS,
+    systemd_is_missing,
+)
 from services.schedule_utils import (
     get_schedule_presets,
     preview_next_runs,
@@ -32,7 +36,23 @@ from services.smart_monitoring import ALL_DISKS, SMARTMonitoringService
 from services.storage import FileStorageService
 from services.zfs_pool import ZFSPoolService
 
-router = APIRouter(tags=["scheduling"], dependencies=[Depends(get_current_user)])
+def require_systemd_on_linux() -> None:
+    """Refuse every scheduling route on a Linux host without systemd.
+
+    Scheduled tasks on Linux are systemd timers. The Utilities page shows
+    the Scheduling card as not available on such a host (GitHub issue #327).
+    """
+    if systemd_is_missing():
+        raise HTTPException(
+            status_code=403,
+            detail="Scheduling is not available: this Linux host does not use systemd",
+        )
+
+
+router = APIRouter(
+    tags=["scheduling"],
+    dependencies=[Depends(get_current_user), Depends(require_systemd_on_linux)],
+)
 
 storage_service = FileStorageService()
 smart_service = SMARTMonitoringService()

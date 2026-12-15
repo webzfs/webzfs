@@ -86,6 +86,16 @@ def _is_linux() -> bool:
     return platform.system() == "Linux"
 
 
+def systemd_is_missing() -> bool:
+    """Return True on a Linux host where systemd is not the init system.
+
+    The directory /run/systemd/system exists only when systemd is the
+    running init system. Scheduled tasks on Linux are systemd timers, so
+    they cannot be registered on such a host (GitHub issue #327).
+    """
+    return _is_linux() and not os.path.isdir("/run/systemd/system")
+
+
 def _python_executable() -> str:
     """Absolute path to the venv Python running this application."""
     return sys.executable

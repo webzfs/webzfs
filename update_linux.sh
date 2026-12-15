@@ -166,9 +166,32 @@ fi
 
 echo
 
+# Check for systemd (GitHub issue #327). See install_linux.sh for the
+# reason for the two conditions. Without systemd this updater cannot
+# stop or start WebZFS, so the administrator must stop it first.
+SYSTEMD_AVAILABLE=true
+if ! command_exists systemctl || [ ! -d /run/systemd/system ]; then
+    SYSTEMD_AVAILABLE=false
+    echo -e "${YELLOW}WARNING: systemd is not the init system on this host.${NC}"
+    echo "WebZFS on Linux supports systemd only. This updater cannot stop or"
+    echo "start WebZFS on this host, and scheduled tasks are not registered."
+    echo "Stop WebZFS before you continue. If you started it with the manual"
+    echo "start script, the command is:"
+    echo "  sudo kill \$(cat $INSTALL_DIR/.config/webzfs/webzfs_manual_start.pid)"
+    echo
+    printf "Is WebZFS stopped? (press y to continue): "
+    read -r STOPPED_CONFIRMED || STOPPED_CONFIRMED=""
+    if [ "$STOPPED_CONFIRMED" != "y" ] && [ "$STOPPED_CONFIRMED" != "Y" ]; then
+        echo
+        echo -e "${RED}Update stopped.${NC} No changes were made."
+        exit 1
+    fi
+    echo
+fi
+
 # Check if service is running
 SERVICE_WAS_RUNNING=false
-if systemctl is-active --quiet webzfs 2>/dev/null; then
+if [ "$SYSTEMD_AVAILABLE" = true ] && systemctl is-active --quiet webzfs 2>/dev/null; then
     SERVICE_WAS_RUNNING=true
     echo "Stopping WebZFS service..."
     systemctl stop webzfs
@@ -436,14 +459,16 @@ echo
 
 # With the application stopped, remove verified legacy units and recreate
 # schedules before starting the service. Also reconcile when it remains stopped.
-if ! migrate_legacy_units; then
+# Both steps need systemd and are skipped without it.
+if [ "$SYSTEMD_AVAILABLE" != true ]; then
+    echo "Scheduler steps skipped because systemd is not available."
+elif ! migrate_legacy_units; then
     echo "Legacy scheduler migration failed; existing unit files were retained."
     if [ "$SERVICE_WAS_RUNNING" = true ]; then
         systemctl start webzfs
     fi
     exit 1
-fi
-if ! su -s /bin/bash "$WEBZFS_USER" -c \
+elif ! su -s /bin/bash "$WEBZFS_USER" -c \
     "cd '$INSTALL_DIR' && HOME='$INSTALL_DIR' '$VENV_DIR/bin/python' -c 'from services.job_scheduler import TaskScheduler; TaskScheduler().sync_all()'"; then
     echo "Scheduler reconciliation failed. Check the scheduling page and service logs."
     if [ "$SERVICE_WAS_RUNNING" = true ]; then
@@ -453,7 +478,10 @@ if ! su -s /bin/bash "$WEBZFS_USER" -c \
 fi
 
 # Restart service if it was running
-if [ "$SERVICE_WAS_RUNNING" = true ]; then
+if [ "$SYSTEMD_AVAILABLE" != true ]; then
+    echo "Start WebZFS with your own init script or with:"
+    echo "  sudo $INSTALL_DIR/start_webzfs_manually_because_I_dont_like_systemd.sh"
+elif [ "$SERVICE_WAS_RUNNING" = true ]; then
     echo "Restarting WebZFS service..."
     systemctl daemon-reload
     systemctl start webzfs
@@ -477,11 +505,17 @@ echo "========================================"
 echo
 echo "WebZFS has been updated at: $INSTALL_DIR"
 echo
-echo "To check the service status:"
-echo "  sudo systemctl status webzfs"
-echo
-echo "To view logs:"
-echo "  sudo journalctl -u webzfs -f"
+if [ "$SYSTEMD_AVAILABLE" = true ]; then
+    echo "To check the service status:"
+    echo "  sudo systemctl status webzfs"
+    echo
+    echo "To view logs:"
+    echo "  sudo journalctl -u webzfs -f"
+else
+    echo -e "${YELLOW}systemd is not available on this host.${NC}"
+    echo "Scheduled tasks, the System Services page and the ZED start and stop"
+    echo "buttons do not operate without systemd."
+fi
 echo
 echo "To access the web interface:"
 echo "  http://localhost:26619"

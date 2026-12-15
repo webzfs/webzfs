@@ -69,6 +69,7 @@ The application automatically detects the operating system and adapts its behavi
 - Linux or FreeBSD or NetBSD with ZFS installed
 - Python 3.12+
 - sudo (required on Linux; the service runs as an unprivileged user and uses sudo for approved commands)
+- systemd (on Linux; other init systems are not supported, and the installer asks before it continues without systemd)
 - ZFS utilities (zpool, zfs, zdb, etc)
 - smartmontools (smartctl)
 - sudo (on linux)

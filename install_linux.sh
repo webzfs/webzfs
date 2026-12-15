@@ -42,6 +42,45 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
+# Check for systemd before any change is made (GitHub issue #327).
+# WebZFS on Linux supports systemd only. Two conditions are necessary:
+# the systemctl command is installed, and systemd is the running init
+# system. The directory /run/systemd/system exists only when systemd is
+# the running init system. A host can have the systemctl command with a
+# different init system (container, chroot, second init system installed).
+SYSTEMD_AVAILABLE=true
+if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+    SYSTEMD_AVAILABLE=false
+    if command -v systemctl >/dev/null 2>&1; then
+        SYSTEMCTL_STATE="found"
+    else
+        SYSTEMCTL_STATE="not found"
+    fi
+    RUNNING_INIT=$(cat /proc/1/comm 2>/dev/null || true)
+    echo -e "${YELLOW}WARNING: systemd is not the init system on this host.${NC}"
+    echo "  systemctl command: ${SYSTEMCTL_STATE}"
+    echo "  running init:      ${RUNNING_INIT:-unknown}"
+    echo
+    echo "WebZFS on Linux supports systemd only. Without systemd:"
+    echo "  - The installer does not create a service. You must start WebZFS"
+    echo "    with your own init script."
+    echo "  - Scheduled tasks do not run (Syncoid jobs, scrubs, SMART tests,"
+    echo "    health reports, the Sanoid snapshot schedule)."
+    echo "  - The System Services page and the ZED start and stop buttons do"
+    echo "    not operate."
+    echo "See https://github.com/webzfs/webzfs/discussions/60"
+    echo
+    printf "Continue the installation without systemd? (y/N): "
+    read -r SYSTEMD_CONFIRMED || SYSTEMD_CONFIRMED=""
+    if [ "$SYSTEMD_CONFIRMED" != "y" ] && [ "$SYSTEMD_CONFIRMED" != "Y" ]; then
+        echo
+        echo -e "${RED}Installation stopped.${NC} No changes were made."
+        exit 1
+    fi
+    echo "Continuing without systemd."
+    echo
+fi
+
 # Confirm that the administrator installed the distribution packages
 # documented in the README.md Prerequisites section before any changes
 # are made. Installation must not continue without an explicit 'y'.
@@ -406,7 +445,9 @@ echo -e "${GREEN}✓${NC} Sudo permissions configured"
 
 echo
 
-# Create systemd service file
+# Create systemd service file. This section is skipped on a host without
+# systemd (GitHub issue #327).
+if [ "$SYSTEMD_AVAILABLE" = true ]; then
 SYSTEMD_SERVICE="/etc/systemd/system/webzfs.service"
 echo "Creating systemd service file..."
 
@@ -459,6 +500,9 @@ else
     echo "  sudo systemctl enable webzfs"
     echo "  sudo systemctl start webzfs"
 fi
+else
+    echo -e "${YELLOW}No service was created because systemd is not available.${NC}"
+fi
 
 echo
 echo "========================================"
@@ -471,11 +515,21 @@ echo
 echo "To start the application manually:"
 echo "  sudo -u $WEBZFS_USER $INSTALL_DIR/run.sh"
 echo
-echo "To manage the service:"
-echo "  sudo systemctl start webzfs"
-echo "  sudo systemctl stop webzfs"
-echo "  sudo systemctl restart webzfs"
-echo "  sudo systemctl status webzfs"
+if [ "$SYSTEMD_AVAILABLE" = true ]; then
+    echo "To manage the service:"
+    echo "  sudo systemctl start webzfs"
+    echo "  sudo systemctl stop webzfs"
+    echo "  sudo systemctl restart webzfs"
+    echo "  sudo systemctl status webzfs"
+else
+    echo -e "${YELLOW}systemd is not available on this host. No service was created.${NC}"
+    echo "To start WebZFS manually (add --daemon to run it in the background):"
+    echo "  sudo $INSTALL_DIR/start_webzfs_manually_because_I_dont_like_systemd.sh"
+    echo "To start WebZFS at boot, call that script with --daemon from your init"
+    echo "system."
+    echo "Scheduled tasks, the System Services page and the ZED start and stop"
+    echo "buttons do not operate without systemd."
+fi
 echo
 echo "To access the web interface:"
 echo "  http://localhost:26619"
