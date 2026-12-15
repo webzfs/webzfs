@@ -21,6 +21,36 @@ from core.receive_options import recvoptions_string, validate_receive_options
 
 logger = logging.getLogger(__name__)
 
+# Values syncoid accepts for --compress, in the order shown on the job
+# form. Syncoid replaces any other value with lzo and prints a warning
+# (issue 320). The zstdmt values need Syncoid 2.3.0 or newer.
+SYNCOID_COMPRESSION_VALUES = [
+    'lz4', 'zstd-fast', 'zstd-slow', 'zstdmt-fast', 'zstdmt-slow',
+    'gzip', 'pigz-fast', 'pigz-slow', 'xz', 'lzo', 'none',
+]
+
+# Values older WebZFS versions saved that Syncoid does not accept.
+LEGACY_COMPRESSION_ALIASES = {'zstd': 'zstd-fast'}
+
+
+def normalize_compression(compress: Optional[str]) -> Optional[str]:
+    """Return the Syncoid --compress value for a stored or submitted value.
+
+    Returns None when no compression was chosen (Syncoid then uses lzo).
+
+    Raises:
+        ValueError: If the value is not one Syncoid accepts.
+    """
+    if not compress:
+        return None
+    compress = LEGACY_COMPRESSION_ALIASES.get(compress, compress)
+    if compress not in SYNCOID_COMPRESSION_VALUES:
+        raise ValueError(
+            "Invalid compression value. Must be one of: "
+            + ", ".join(SYNCOID_COMPRESSION_VALUES)
+        )
+    return compress
+
 
 class SyncoidService:
     """Service for managing syncoid replication operations"""
@@ -63,6 +93,7 @@ class SyncoidService:
         '/usr/bin/syncoid',          # Linux package manager location
         '/usr/sbin/syncoid',         # Alternative Linux location
         '/usr/local/sbin/syncoid',   # Alternative FreeBSD/local location
+        '/usr/pkg/bin/syncoid',      # NetBSD, link made by install_netbsd.sh
     ]
     
     def __init__(self):
@@ -221,6 +252,7 @@ class SyncoidService:
         debug: bool = False,
         quiet: bool = False,
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        process_callback: Optional[Callable[[int], None]] = None,
         **additional_options
     ) -> Dict[str, Any]:
         """
@@ -232,7 +264,8 @@ class SyncoidService:
             recursive: Replicate snapshots recursively
             no_sync_snap: Don't create/destroy snapshots for sync
             no_privilege_elevation: Don't use sudo/doas
-            compress: Compression algorithm (lzop, zstd, lz4, xz, gzip, pigz-fast, pigz-slow, none)
+            compress: One of SYNCOID_COMPRESSION_VALUES; the legacy value
+                      'zstd' is run as 'zstd-fast'
             source_bwlimit: Bandwidth limit for source transfer (e.g., 10M, 1G)
             target_bwlimit: Bandwidth limit for target transfer
             skip_parent: Skip parent dataset, replicate children only
@@ -268,6 +301,10 @@ class SyncoidService:
                 parsed from the pv progress lines syncoid writes to
                 stderr. When provided, stderr is streamed instead of
                 buffered so progress is reported live.
+            process_callback: Optional callable invoked with the PID of
+                the started syncoid process (the sudo process on Linux).
+                The scheduled job runner stores the PID so the run can
+                be cancelled (issue 318).
             **additional_options: Additional syncoid options
             
         Returns:
@@ -297,6 +334,7 @@ class SyncoidService:
             if no_privilege_elevation:
                 cmd.append('--no-privilege-elevation')
             
+            compress = normalize_compression(compress)
             if compress:
                 cmd.extend(['--compress', compress])
             
@@ -391,7 +429,9 @@ class SyncoidService:
             # Execute through a single seam so the privilege model can be
             # changed in one place (planned least-privilege work will run
             # syncoid as the webzfs user instead of via sudo).
-            result, display_command = self._run_syncoid(cmd, progress_callback)
+            result, display_command = self._run_syncoid(
+                cmd, progress_callback, process_callback
+            )
             
             # Parse output for stats
             stats = self._parse_syncoid_output(result.stdout, result.stderr)
@@ -429,7 +469,9 @@ class SyncoidService:
         """
         standard_paths = [
             '/usr/local/sbin', '/usr/local/bin',
-            '/usr/sbin', '/usr/bin', '/sbin', '/bin'
+            '/usr/sbin', '/usr/bin', '/sbin', '/bin',
+            # NetBSD packages (perl, pv, mbuffer, lzop) are in /usr/pkg.
+            '/usr/pkg/sbin', '/usr/pkg/bin'
         ]
         env = dict(os.environ)
         path_parts = [p for p in env.get('PATH', '').split(':') if p]
@@ -443,6 +485,7 @@ class SyncoidService:
         self,
         cmd: List[str],
         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        process_callback: Optional[Callable[[int], None]] = None,
     ) -> tuple:
         """
         Execute a syncoid command with the current privilege policy.
@@ -471,7 +514,8 @@ class SyncoidService:
         Args:
             cmd: The syncoid command and arguments (without sudo)
             progress_callback: Optional progress consumer.
-            
+            process_callback: Optional consumer of the started process PID.
+
         Returns:
             Tuple of (CompletedProcess, display_command) where
             display_command is the shell-quoted representation of the
@@ -482,13 +526,30 @@ class SyncoidService:
         full_cmd = build_privileged_command(cmd)
         env = self._build_syncoid_environment()
         
+        def report_process(pid: int) -> None:
+            """Give the PID to the caller. A failure must not stop the run."""
+            if not process_callback:
+                return
+            try:
+                process_callback(pid)
+            except Exception:
+                pass
+
         if not progress_callback:
-            result = subprocess.run(
+            process = subprocess.Popen(
                 full_cmd,
-                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                capture_output=True,
                 env=env
+            )
+            report_process(process.pid)
+            stdout_text, stderr_text = process.communicate()
+            result = subprocess.CompletedProcess(
+                args=full_cmd,
+                returncode=process.returncode,
+                stdout=stdout_text,
+                stderr=stderr_text
             )
             # Report the actual executed argv (including sudo when used)
             # so troubleshooting reflects the real execution identity.
@@ -507,7 +568,8 @@ class SyncoidService:
             # The child holds its own copy of the slave end; close ours
             # so reads on the master end see EOF when the child exits.
             os.close(slave_fd)
-        
+        report_process(process.pid)
+
         stderr_lines: List[str] = []
         
         def consume_stderr() -> None:

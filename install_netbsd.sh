@@ -206,30 +206,38 @@ install_dependencies() {
     fi
     echo
 
-    # Sanoid Setup
-    echo "Setting up Sanoid..."
-    SANOID_DIR="/opt/sanoid"
-    if [ ! -d "$SANOID_DIR" ]; then
-        echo "Cloning Sanoid repository..."
-        git clone https://github.com/jimsalterjrs/sanoid.git "$SANOID_DIR"
-        cd "$SANOID_DIR"
-        # Use latest stable tag
-        git checkout $(git describe --abbrev=0 --tags)
-        cd - >/dev/null
+    # Sanoid Preparation
+    #
+    # Sanoid and Syncoid are optional and are not in the NetBSD package
+    # repository. This installer does not install them. The administrator
+    # installs them if they are wanted. The steps below only make the
+    # system ready, so that an installed copy can start. The Perl modules
+    # and the helper tools that they use are in the package list above.
+    echo "Preparing the system for Sanoid (optional, not installed)..."
+
+    # The sanoid and syncoid scripts start with "#!/usr/bin/perl". The
+    # NetBSD perl package installs /usr/pkg/bin/perl only, so without
+    # this link the scripts cannot be started.
+    if [ -x /usr/pkg/bin/perl ] && [ ! -e /usr/bin/perl ]; then
+        ln -s /usr/pkg/bin/perl /usr/bin/perl
+        printf "${GREEN}✓${NC} Created /usr/bin/perl symlink\n"
     fi
 
-    # Link binaries
-    ln -sf "$SANOID_DIR/sanoid" /usr/pkg/bin/sanoid
-    ln -sf "$SANOID_DIR/syncoid" /usr/pkg/bin/syncoid
-    chmod +x "$SANOID_DIR/sanoid" "$SANOID_DIR/syncoid"
-
-    # Config setup
+    # Config setup. Sanoid stops if sanoid.conf is absent from
+    # /etc/sanoid. sanoid.conf holds the local policies and is created
+    # empty. Sanoid also needs sanoid.defaults.conf in the same directory.
+    # That file must agree with the installed Sanoid version, so the
+    # administrator copies it from the Sanoid source.
     mkdir -p /etc/sanoid
     if [ ! -f /etc/sanoid/sanoid.conf ]; then
-        cp "$SANOID_DIR/sanoid.defaults.conf" /etc/sanoid/sanoid.conf
+        : > /etc/sanoid/sanoid.conf
     fi
 
-    printf "${GREEN}✓${NC} Sanoid configured\n"
+    printf "${GREEN}✓${NC} System prepared for Sanoid\n"
+    echo "  To use Sanoid and Syncoid, install them from"
+    echo "  https://github.com/jimsalterjrs/sanoid, put sanoid and syncoid in"
+    echo "  /usr/pkg/bin or /usr/local/bin, and copy sanoid.defaults.conf to"
+    echo "  /etc/sanoid/."
     echo
 
     # Enable ZFS

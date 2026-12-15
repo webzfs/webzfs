@@ -13,23 +13,177 @@ The goal is to explain to the user exactly which processes must be stopped or
 moved before the pool can be exported cleanly.
 
 Platform support:
-- Linux uses lsof and lslocks
-- FreeBSD uses fstat
+- Linux runs the full investigation: it reads the mount table of every mount
+  namespace, so it also finds mounts held by containers and sandboxes, and it
+  can investigate a single dataset after a failed unmount. The checks live in
+  services/busy_investigation.py and services/busy_investigation_extra.py.
+- FreeBSD uses fstat on the pool's mountpoints (pool export only).
+
+The investigation is read-only on every platform.
 """
 import os
 import subprocess
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 
+from services import busy_investigation
+from services import busy_investigation_extra
 from services.utils import (
     run_zfs_command,
     run_privileged_command,
     is_freebsd,
+    is_linux,
     is_netbsd,
 )
 
 
+# Title and explanation of each group of findings, in display order.
+GROUP_TEXT = [
+    ('namespace_mount', 'Mounts held by containers, sandboxes and units',
+     "A dataset stays busy while any mount namespace still has it mounted, "
+     "even when the host shows it as unmounted and no file is open."),
+    ('open_file', 'Open files and working directories',
+     "These processes have a file open, or their working directory, on the "
+     "dataset. Close the file, change directory, or stop the process."),
+    ('lock', 'File locks',
+     "These advisory locks are held on files inside the dataset. Stop the "
+     "owning process to release the lock."),
+    ('child_mount', 'Filesystems mounted beneath',
+     "Another filesystem is mounted inside the dataset, or an overlay mount "
+     "is built on its directories. Unmount it first."),
+    ('zvol', 'zvols in use',
+     "Something is using a volume of this pool as a block device."),
+    ('swap_loop', 'Swap files and loop devices',
+     "The kernel holds a file inside the dataset open as swap or as a loop "
+     "device. No process owns it, so it does not show as an open file."),
+    ('transfer', 'zfs send or receive in progress',
+     "A transfer is reading from or writing to the dataset."),
+    ('system', 'The running system lives here',
+     "Part of the running system is stored on this dataset."),
+    ('host_mount', 'Extra mounts on the host',
+     "The dataset is mounted somewhere other than its mountpoint, or one of "
+     "its directories is bind mounted. These are unmounted with the dataset "
+     "unless something is using them."),
+    ('share', 'Network shares',
+     "The dataset is shared over the network. ZFS removes its own shares on "
+     "unmount, but a client that is still connected can keep it busy."),
+    ('snapshot_mount', 'Mounted snapshots',
+     "ZFS unmounts these itself. A process using one is listed under open "
+     "files."),
+]
+
+
 class PoolUsageService:
-    """Investigate what is keeping a ZFS pool busy so it cannot be exported."""
+    """Investigate what is keeping a ZFS pool or dataset busy."""
+
+    def investigate(
+        self, pool_name: str, dataset_name: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Inspect the system for anything holding a pool or dataset busy.
+
+        Args:
+            pool_name: Name of the pool
+            dataset_name: Investigate only this dataset and its children.
+                Linux only.
+
+        Returns:
+            On Linux the grouped result of investigate_linux(). On other
+            platforms the result of investigate_legacy().
+        """
+        if is_linux():
+            return self.investigate_linux(pool_name, dataset_name)
+        return self.investigate_legacy(pool_name)
+
+    def investigate_linux(
+        self, pool_name: str, dataset_name: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Run the Linux checks in a fixed order.
+
+        Returns a dictionary with:
+        - scope: 'pool' or 'dataset'
+        - subject: the pool or dataset name
+        - groups: findings grouped by kind, blockers first
+        - checked: every check with its status (clear, found, not_run)
+        - notes: problems met while scanning
+        - blocker_count, warning_count, has_findings
+        """
+        scan = busy_investigation.new_scan(pool_name, dataset_name)
+        busy_investigation.load_mount_tables(scan)
+
+        run_check = busy_investigation.run_check
+        run_check(scan, 'Open files and working directories',
+                  busy_investigation.check_open_files)
+        run_check(scan, 'Mounts held in other mount namespaces (containers, sandboxes, units)',
+                  busy_investigation.check_namespace_mounts)
+        run_check(scan, 'File locks', busy_investigation.check_locks)
+        run_check(scan, 'Filesystems mounted beneath, and overlay mounts',
+                  busy_investigation.check_child_mounts)
+        run_check(scan, 'Bind and extra mounts on the host',
+                  busy_investigation.check_host_mounts)
+        run_check(scan, 'Mounted snapshots', busy_investigation.check_snapshot_mounts)
+        if scan['scope'] == 'pool':
+            run_check(scan, 'zvols in use', busy_investigation_extra.check_zvols)
+        run_check(scan, 'Swap files and loop devices',
+                  busy_investigation_extra.check_swap_and_loops)
+        run_check(scan, 'Network shares', busy_investigation_extra.check_shares)
+        run_check(scan, 'zfs send or receive in progress',
+                  busy_investigation_extra.check_transfers)
+        run_check(scan, 'Parts of the running system stored here',
+                  busy_investigation_extra.check_system_dependencies)
+        scan['checked'].append({
+            'label': 'Mount namespaces kept alive without any process',
+            'status': 'not_run',
+            'detail': 'not covered: there is no process to read a mount table from',
+        })
+        return self.assemble_result(scan)
+
+    def assemble_result(self, scan: Dict[str, Any]) -> Dict[str, Any]:
+        """Group the findings of a scan, blockers first, and count them."""
+        severity_order = busy_investigation.SEVERITY_ORDER
+        groups = []
+        blocker_count = 0
+        warning_count = 0
+        for kind, title, explanation in GROUP_TEXT:
+            rows = sorted(
+                scan['rows'].get(kind, []),
+                key=lambda row: severity_order[row['severity']],
+            )
+            holders = []
+            live_holders = []
+            if kind == 'namespace_mount':
+                holders = [h for h in scan['holders'] if h['severity'] == 'blocker']
+                live_holders = [h for h in scan['holders'] if h['severity'] != 'blocker']
+            if not rows and not holders and not live_holders:
+                continue
+            severities = [row['severity'] for row in rows]
+            severities += ['blocker' for holder in holders]
+            severities += ['warning' for holder in live_holders]
+            blocker_count += severities.count('blocker')
+            warning_count += severities.count('warning')
+            groups.append({
+                'kind': kind,
+                'title': title,
+                'explanation': explanation,
+                'severity': min(severities, key=lambda name: severity_order[name]),
+                'count': len(severities),
+                'rows': rows[:busy_investigation.MAX_ROWS],
+                'hidden_count': max(0, len(rows) - busy_investigation.MAX_ROWS),
+                'holders': holders,
+                'live_holders': live_holders,
+            })
+        groups.sort(key=lambda group: severity_order[group['severity']])
+        return {
+            'platform': 'linux',
+            'scope': scan['scope'],
+            'subject': scan['root_name'],
+            'groups': groups,
+            'checked': scan['checked'],
+            'notes': scan['notes'],
+            'blocker_count': blocker_count,
+            'warning_count': warning_count,
+            'has_findings': bool(blocker_count or warning_count),
+        }
 
     def get_pool_mountpoints(self, pool_name: str) -> List[str]:
         """
@@ -67,9 +221,11 @@ class PoolUsageService:
             pass
         return mountpoints
 
-    def investigate(self, pool_name: str) -> Dict[str, Any]:
+    def investigate_legacy(self, pool_name: str) -> Dict[str, Any]:
         """
-        Inspect the system for anything holding the pool busy.
+        Inspect the pool's host mountpoints for open files and locks.
+
+        Used on platforms other than Linux.
 
         Args:
             pool_name: Name of the pool to investigate

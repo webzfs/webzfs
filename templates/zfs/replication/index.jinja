@@ -232,10 +232,16 @@
                                 {% endif %}
                             </td>
                             <td class="px-6 py-4 whitespace-nowrap text-sm">
-                                {% if job.last_status == 'success' %}
+                                {% if job.running_execution_id %}
+                                    <a href="/zfs/replication/history/{{ job.running_execution_id }}" class="badge-warning animate-pulse" title="Open the running execution. It can be cancelled there.">Running</a>
+                                {% elif job.last_status == 'success' %}
                                     <span class="badge-success">Success</span>
                                 {% elif job.last_status == 'failure' %}
                                     <span class="badge-danger">Failed</span>
+                                {% elif job.last_status == 'cancelled' %}
+                                    <span class="badge-warning">Cancelled</span>
+                                {% elif job.last_status == 'skipped' %}
+                                    <span class="badge-warning" title="The previous run of this job was still active when this run was due.">Skipped</span>
                                 {% elif job.last_status %}
                                     <span class="badge-info">{{ job.last_status }}</span>
                                 {% else %}
@@ -295,6 +301,7 @@
                                     </form>
                                     {% endif %}
                                     <form method="post" action="/zfs/replication/syncoid/jobs/{{ job.id }}/delete" class="inline-flex"
+                                          hx-boost="false"
                                           data-confirm="Delete scheduled job {{ job.name }}?"
                                           onsubmit="return confirm(this.dataset.confirm);">
                                         <button type="submit" class="inline-flex items-center text-danger-400 hover:text-danger-300 transition-colors bg-transparent border-0 p-0 cursor-pointer" title="Delete">

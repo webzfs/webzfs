@@ -11,6 +11,9 @@ webzfs ALL=(ALL) NOPASSWD: /usr/bin/lsblk, /usr/bin/blkid
 # passed on stdin, never on the command line.
 webzfs ALL=(ALL) NOPASSWD: /usr/bin/stat, /bin/stat
 webzfs ALL=(ALL) NOPASSWD: /usr/bin/lsof, /usr/bin/lslocks, /bin/lsof, /bin/lslocks
+# Busy pool and dataset investigation: read-only listing of mount namespaces
+# and of the mount table of a process in another namespace.
+webzfs ALL=(ALL) NOPASSWD: /usr/bin/lsns, /usr/bin/findmnt, /bin/lsns, /bin/findmnt
 webzfs ALL=(ALL) NOPASSWD: /usr/sbin/sanoid, /usr/sbin/syncoid, /usr/bin/sanoid, /usr/bin/syncoid, /usr/local/sbin/sanoid, /usr/local/sbin/syncoid
 
 # System services and scheduled tasks use systemctl link/disable.
@@ -25,6 +28,8 @@ webzfs ALL=(ALL) NOPASSWD: /usr/bin/cat, /usr/bin/tee, /usr/bin/mkdir, /bin/mkdi
 webzfs ALL=(ALL) NOPASSWD: /usr/bin/ln, /bin/ln, /usr/bin/rm, /bin/rm, /usr/bin/mv, /bin/mv
 webzfs ALL=(ALL) NOPASSWD: /usr/bin/chown, /bin/chown, /usr/bin/chmod, /bin/chmod
 webzfs ALL=(ALL) NOPASSWD: /usr/bin/kill -HUP *, /bin/kill -HUP *
+# Cancel a running replication: stop syncoid, zfs send and zfs receive.
+webzfs ALL=(ALL) NOPASSWD: /usr/bin/kill -TERM *, /bin/kill -TERM *, /usr/bin/kill -KILL *, /bin/kill -KILL *
 
 # Observability and support bundles
 webzfs ALL=(ALL) NOPASSWD: /usr/bin/journalctl, /bin/journalctl, /usr/bin/tail, /bin/tail

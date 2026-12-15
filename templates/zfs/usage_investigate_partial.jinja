@@ -1,0 +1,276 @@
+{#
+    Busy pool and dataset investigation results (Linux).
+
+    Rendered into the investigation modal on the pool detail page after a
+    failed export, and on the dataset detail page after a failed unmount.
+    It names what is keeping the pool or dataset busy and shows the command
+    that clears each holder. WebZFS never runs these commands.
+
+    Context:
+      findings  result of PoolUsageService.investigate_linux(), or none
+      error     text when the investigation itself failed
+#}
+{% macro severity_badge(severity) %}
+    {% if severity == 'blocker' %}
+    <span class="badge-danger">Blocker</span>
+    {% elif severity == 'warning' %}
+    <span class="badge-warning">Warning</span>
+    {% else %}
+    <span class="badge-info">Info</span>
+    {% endif %}
+{% endmacro %}
+
+{% macro command_line(command, note) %}
+    <div class="flex items-start gap-2 mt-1">
+        <code class="font-mono text-xs bg-bg-elevated-2 border border-border-subtle rounded px-2 py-1 text-text-primary break-all flex-1">{{ command }}</code>
+        <button type="button" class="btn-secondary text-xs"
+                data-command="{{ command }}"
+                onclick="navigator.clipboard.writeText(this.dataset.command); this.textContent = 'Copied';">Copy</button>
+    </div>
+    {% if note %}
+    <p class="text-xs text-text-tertiary mt-1">{{ note }}</p>
+    {% endif %}
+{% endmacro %}
+
+{% if error %}
+<div class="alert-danger" role="alert">
+    <p class="text-sm text-danger-300">
+        The investigation could not be completed: {{ error }}
+    </p>
+</div>
+{% elif findings %}
+<div class="space-y-5">
+    <!-- Summary -->
+    {% if findings.blocker_count %}
+    <div class="card-nested border-l-4 border-danger-500">
+        <p class="text-sm text-text-secondary">
+            Found <strong class="text-text-primary">{{ findings.blocker_count }}</strong>
+            blocker{{ 's' if findings.blocker_count != 1 else '' }}
+            {% if findings.warning_count %}
+            and <strong class="text-text-primary">{{ findings.warning_count }}</strong>
+            warning{{ 's' if findings.warning_count != 1 else '' }}
+            {% endif %}
+            for {{ findings.scope }}
+            <strong class="font-mono text-text-primary">{{ findings.subject }}</strong>.
+            Clear the blockers below, then rescan. WebZFS shows the commands
+            but never runs them.
+        </p>
+    </div>
+    {% elif findings.warning_count %}
+    <div class="card-nested border-l-4 border-warning-500">
+        <p class="text-sm text-text-secondary">
+            No blocker was found for {{ findings.scope }}
+            <strong class="font-mono text-text-primary">{{ findings.subject }}</strong>,
+            but there {{ 'are' if findings.warning_count != 1 else 'is' }}
+            <strong class="text-text-primary">{{ findings.warning_count }}</strong>
+            warning{{ 's' if findings.warning_count != 1 else '' }}.
+            Review them if the operation still fails.
+        </p>
+    </div>
+    {% else %}
+    <div class="card-nested border-l-4 border-success-500">
+        <p class="text-sm text-text-secondary">
+            Nothing was found holding {{ findings.scope }}
+            <strong class="font-mono text-text-primary">{{ findings.subject }}</strong>.
+            The list at the bottom shows every check that ran.
+        </p>
+    </div>
+    {% endif %}
+
+    <!-- Findings, one group per kind, blockers first -->
+    {% for group in findings.groups %}
+    <div>
+        <h4 class="text-sm font-semibold text-text-primary mb-1 flex items-center gap-2">
+            {{ severity_badge(group.severity) }}
+            {{ group.title }} ({{ group.count }})
+        </h4>
+        <p class="text-xs text-text-tertiary mb-2">{{ group.explanation }}</p>
+
+        {# Containers, sandboxes and units that block #}
+        {% for holder in group.holders %}
+        <div class="card-nested border-l-4 border-danger-500 mb-3">
+            <p class="text-sm text-text-primary font-semibold">{{ holder.label }}</p>
+            <p class="text-xs text-text-secondary mt-1">
+                PID <span class="font-mono">{{ holder.pid }}</span>
+                <span class="font-mono break-all">{{ holder.command }}</span>,
+                user {{ holder.user }},
+                {{ holder.process_count }} process{{ 'es' if holder.process_count != 1 else '' }},
+                mount namespace <span class="font-mono">{{ holder.namespace_id }}</span>
+            </p>
+            {% if holder.cgroup %}
+            <p class="text-xs text-text-tertiary font-mono break-all mt-1">{{ holder.cgroup }}</p>
+            {% endif %}
+            <div class="overflow-x-auto mt-2">
+                <table class="min-w-full text-sm">
+                    <thead>
+                        <tr class="border-b border-border-subtle text-text-secondary">
+                            <th class="text-left py-2 px-3 font-medium">Dataset</th>
+                            <th class="text-left py-2 px-3 font-medium">Mounted inside at</th>
+                            <th class="text-left py-2 px-3 font-medium">State</th>
+                            <th class="text-left py-2 px-3 font-medium">Propagation</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for mount in holder.mounts %}
+                        <tr class="border-b border-border-subtle/50">
+                            <td class="py-2 px-3 font-mono text-text-primary break-all">{{ mount.dataset }}</td>
+                            <td class="py-2 px-3 font-mono text-text-secondary break-all">{{ mount.target }}</td>
+                            <td class="py-2 px-3 text-text-secondary">
+                                {% if mount.state == 'stale' %}
+                                Stale: the host has unmounted it
+                                {% else %}
+                                In use by a process inside
+                                {% endif %}
+                            </td>
+                            <td class="py-2 px-3 text-text-tertiary">{{ mount.propagation }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% if holder.live_count %}
+            <p class="text-xs text-text-tertiary mt-1">
+                Plus {{ holder.live_count }} copies of mounts that are still mounted on the host.
+            </p>
+            {% endif %}
+            <p class="text-sm text-text-secondary mt-3"><strong>How to clear it:</strong> {{ holder.sentence }}</p>
+            {% for item in holder.commands %}
+            {{ command_line(item.command, item.note) }}
+            {% endfor %}
+            {% if holder.warnings %}
+            <div class="alert-warning mt-3" role="alert">
+                <p class="text-xs font-semibold mb-1">Before running nsenter</p>
+                <ul class="text-xs space-y-1 list-disc list-inside">
+                    {% for warning in holder.warnings %}
+                    <li>{{ warning }}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% endif %}
+        </div>
+        {% endfor %}
+
+        {# Namespaces that only hold copies of mounts still mounted on the host #}
+        {% if group.live_holders %}
+        <details class="card-nested">
+            <summary class="text-sm text-text-secondary cursor-pointer">
+                {{ group.live_holders | length }}
+                namespace{{ 's' if group.live_holders | length != 1 else '' }}
+                with copies of mounts that are still mounted on the host
+                (normally harmless)
+            </summary>
+            <p class="text-xs text-text-tertiary mt-2">
+                These copies normally go away when the host unmounts the
+                dataset. If the operation still fails with nothing else
+                left, stop the holder.
+            </p>
+            <div class="overflow-x-auto mt-2">
+                <table class="min-w-full text-sm">
+                    <thead>
+                        <tr class="border-b border-border-subtle text-text-secondary">
+                            <th class="text-left py-2 px-3 font-medium">Holder</th>
+                            <th class="text-left py-2 px-3 font-medium">PID</th>
+                            <th class="text-left py-2 px-3 font-medium">User</th>
+                            <th class="text-left py-2 px-3 font-medium">Copies</th>
+                            <th class="text-left py-2 px-3 font-medium">Stop command</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for holder in group.live_holders %}
+                        <tr class="border-b border-border-subtle/50">
+                            <td class="py-2 px-3 text-text-primary">{{ holder.label }}</td>
+                            <td class="py-2 px-3 font-mono text-text-secondary">{{ holder.pid }}</td>
+                            <td class="py-2 px-3 text-text-secondary">{{ holder.user }}</td>
+                            <td class="py-2 px-3 text-text-secondary">{{ holder.live_count }}</td>
+                            <td class="py-2 px-3 font-mono text-xs text-text-secondary break-all">
+                                {% if holder.commands %}{{ holder.commands[0].command }}{% else %}-{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </details>
+        {% endif %}
+
+        {# Every other kind of finding uses the same table #}
+        {% if group.rows %}
+        <div class="overflow-x-auto">
+            <table class="min-w-full text-sm">
+                <thead>
+                    <tr class="border-b border-border-subtle text-text-secondary">
+                        <th class="text-left py-2 px-3 font-medium">Dataset</th>
+                        <th class="text-left py-2 px-3 font-medium">Holder</th>
+                        <th class="text-left py-2 px-3 font-medium">Evidence</th>
+                        <th class="text-left py-2 px-3 font-medium">How to clear it</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in group.rows %}
+                    <tr class="border-b border-border-subtle/50 align-top">
+                        <td class="py-2 px-3 font-mono text-text-primary break-all">{{ row.dataset }}</td>
+                        <td class="py-2 px-3 text-text-primary break-all">{{ row.holder }}</td>
+                        <td class="py-2 px-3 font-mono text-xs text-text-secondary break-all">{{ row.detail }}</td>
+                        <td class="py-2 px-3 text-text-secondary">
+                            {% if row.command %}
+                            <code class="font-mono text-xs text-text-primary break-all">{{ row.command }}</code>
+                            {% endif %}
+                            {% if row.note %}
+                            <p class="text-xs text-text-tertiary">{{ row.note }}</p>
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if group.hidden_count %}
+        <p class="text-xs text-text-tertiary mt-1">
+            {{ group.hidden_count }} more not shown.
+        </p>
+        {% endif %}
+        {% endif %}
+    </div>
+    {% endfor %}
+
+    <!-- Checked and clear -->
+    <div class="card-nested">
+        <h4 class="text-sm font-semibold text-text-secondary mb-2">What was checked</h4>
+        <ul class="space-y-1">
+            {% for check in findings.checked %}
+            <li class="text-xs flex items-start gap-2">
+                {% if check.status == 'clear' %}
+                <span class="badge-success">Clear</span>
+                {% elif check.status == 'found' %}
+                <span class="badge-warning">Found</span>
+                {% else %}
+                <span class="badge-secondary">Not run</span>
+                {% endif %}
+                <span class="text-text-secondary">
+                    {{ check.label }}{% if check.detail %}: {{ check.detail }}{% endif %}
+                </span>
+            </li>
+            {% endfor %}
+        </ul>
+    </div>
+
+    <!-- Notes -->
+    {% if findings.notes %}
+    <div class="card-nested">
+        <h4 class="text-sm font-semibold text-text-secondary mb-2">Notes</h4>
+        <ul class="space-y-1">
+            {% for note in findings.notes %}
+            <li class="text-xs text-text-tertiary flex items-start gap-2">
+                <span class="text-text-tertiary">-</span>
+                <span>{{ note }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
+</div>
+{% else %}
+<div class="alert-danger" role="alert">
+    <p class="text-sm text-danger-300">No investigation data was returned.</p>
+</div>
+{% endif %}

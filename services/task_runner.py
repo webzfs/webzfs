@@ -8,7 +8,7 @@ services/job_scheduler.py all call this module:
     python -m services.task_runner --task-type scrub --task-id 3
 
 Running every task type through one CLI keeps privilege handling, run
-recording, and lock behavior identical across the four domains. Exit
+recording, and lock behavior identical across all task domains. Exit
 code 0 means the task ran (or was intentionally skipped), non-zero means
 the task could not be started.
 """
@@ -303,7 +303,31 @@ def run_health_task(task_id: str, trigger: str) -> int:
     return 0 if status == "success" else 1
 
 
+def run_sanoid_task(task_id: str, trigger: str) -> int:
+    """Run 'sanoid --cron' to take due snapshots and prune expired ones.
+
+    Nothing is logged on success. This task runs every 15 minutes and a
+    line for each run would fill the task log.
+    """
+    from services.sanoid import SanoidService
+
+    try:
+        result = SanoidService().run_cron()
+    except Exception as sanoid_error:
+        logger.error(f"Sanoid could not be started: {sanoid_error}")
+        return 1
+
+    if result.returncode != 0:
+        logger.error(
+            f"sanoid --cron failed with exit code {result.returncode}: "
+            f"{(result.stderr or result.stdout or '').strip()}"
+        )
+        return 1
+    return 0
+
+
 TASK_HANDLERS = {
+    "sanoid": run_sanoid_task,
     "syncoid": run_syncoid_task,
     "scrub": run_scrub_task,
     "smart": run_smart_task,

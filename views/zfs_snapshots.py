@@ -11,6 +11,7 @@ from config.templates import templates
 from services.zfs_snapshot import ZFSSnapshotService
 from services.zfs_dataset import ZFSDatasetService
 from services.sanoid import SanoidService
+from services.job_scheduler import TaskScheduler
 from services.audit_logger import audit_logger
 from auth.dependencies import get_current_user
 
@@ -914,6 +915,30 @@ async def release_snapshot(
 
 # Sanoid Integration Routes
 
+def _sync_sanoid_schedule() -> str:
+    """Update the OS schedule for Sanoid after a dataset change.
+
+    A schedule failure must not hide the result of the configuration
+    change, so the failure is returned as warning text for the message.
+    """
+    try:
+        TaskScheduler().sync_sanoid()
+        return ""
+    except Exception as sync_error:
+        return quote(f" Warning: the snapshot schedule was not updated: {sync_error}")
+
+
+def _sanoid_schedule_context() -> Dict[str, str]:
+    """Schedule state for the Sanoid page."""
+    schedule = sanoid_service.get_schedule_state()
+    if schedule["state"] == "managed":
+        scheduler = TaskScheduler()
+        backend = scheduler.get_scheduler_status("sanoid", sanoid_service.CRON_TASK_ID)["backend"]
+        schedule["backend"] = "a systemd timer" if backend == "systemd" else "the root crontab"
+        schedule["error"] = scheduler.get_registration_error("sanoid", sanoid_service.CRON_TASK_ID)
+    return schedule
+
+
 @router.get("/sanoid", response_class=HTMLResponse)
 async def sanoid_index(request: Request):
     """Display sanoid configuration and status"""
@@ -944,6 +969,7 @@ async def sanoid_index(request: Request):
             name="zfs/snapshots/sanoid.jinja",
             context={
                 "status": status,
+                "schedule": _sanoid_schedule_context(),
                 "datasets": config.get('datasets', {}),
                 "templates": config.get('templates', {}),
                 "error": redirect_error,
@@ -1027,8 +1053,9 @@ async def remove_sanoid_dataset(
     """Remove a dataset from sanoid configuration"""
     try:
         sanoid_service.remove_dataset(dataset_name)
+        warning = _sync_sanoid_schedule()
         return RedirectResponse(
-            url="/zfs/snapshots/sanoid?message=Dataset removed from Sanoid configuration",
+            url=f"/zfs/snapshots/sanoid?message=Dataset removed from Sanoid configuration{warning}",
             status_code=303
         )
     except Exception as e:
@@ -1097,8 +1124,9 @@ async def add_sanoid_dataset(
             template=template,
             recursive=recursive
         )
+        warning = _sync_sanoid_schedule()
         return RedirectResponse(
-            url=f"/zfs/snapshots/sanoid?message=Dataset {dataset_name} added to Sanoid configuration",
+            url=f"/zfs/snapshots/sanoid?message=Dataset {dataset_name} added to Sanoid configuration{warning}",
             status_code=303
         )
     except Exception as e:

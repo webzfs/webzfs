@@ -4052,6 +4052,9 @@ input:where([type='file']):focus {
 .text-right {
   text-align: right;
 }
+.align-top {
+  vertical-align: top;
+}
 .font-mono {
   font-family: JetBrains Mono, Fira Code, Cascadia Code, Consolas, monospace;
 }

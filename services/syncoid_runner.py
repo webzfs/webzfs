@@ -84,6 +84,27 @@ def run_syncoid_job(job_id: int, trigger: str = "scheduled") -> Dict[str, Any]:
         lock_handle.close()
 
 
+def is_job_running(job_id: int) -> bool:
+    """Return True if a run of the job holds the per-job lock.
+
+    The check takes the lock and releases it immediately. It works across
+    workers and across the scheduler process, because flock applies to
+    each open of the lock file.
+    """
+    from services.storage import FileStorageService
+
+    lock_path = FileStorageService().data_dir / f"syncoid_job_{job_id}.lock"
+    if not lock_path.exists():
+        return False
+    with open(lock_path, "a") as lock_handle:
+        try:
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+    return False
+
+
 def _execute_locked_job(
     job: Dict[str, Any],
     trigger: str,
@@ -127,9 +148,11 @@ def _execute_locked_job(
     def finish(status: str, error_message: Optional[str] = None,
                log_output: Optional[str] = None,
                command: Optional[str] = None,
-               bytes_transferred: int = 0) -> None:
+               bytes_transferred: int = 0) -> str:
+        """Store the result. Returns the stored status, which is
+        'cancelled' and not 'failure' when a user cancelled the run."""
         completed = datetime.now()
-        storage.update_execution_record(
+        status = storage.update_execution_record(
             execution_id=execution_id,
             status=status,
             completed_at=completed.isoformat(),
@@ -145,6 +168,7 @@ def _execute_locked_job(
             last_status=status,
             next_run=calculate_next_run(job.get("schedule", "")) or "",
         )
+        return status
 
     if connection_error:
         finish("failure", error_message=connection_error)
@@ -190,6 +214,12 @@ def _execute_locked_job(
             # Progress recording must never break the replication.
             pass
 
+    def record_process(pid: int) -> None:
+        """Store the syncoid process on the execution record so the run
+        can be cancelled from any web worker (issue 318)."""
+        from services.replication_cancel import describe_process
+        storage.set_execution_processes(execution_id, [describe_process(pid)])
+
     # Large blocks (-L) and raw send (-w) share one --sendoptions argument.
     send_options = ""
     if job.get("large_blocks", False):
@@ -223,6 +253,7 @@ def _execute_locked_job(
             ssh_key=ssh_profile["identity_file"] if ssh_profile else None,
             ssh_options=ssh_profile["ssh_options"] if ssh_profile else None,
             progress_callback=record_progress,
+            process_callback=record_process,
         )
     except Exception as run_error:
         finish("failure", error_message=str(run_error))
@@ -244,7 +275,7 @@ def _execute_locked_job(
         return {"success": True, "status": "success", "execution_id": execution_id}
 
     error_message = result.get("error") or result.get("stderr") or "Syncoid failed"
-    finish(
+    final_status = finish(
         "failure",
         error_message=error_message,
         log_output=_combine_output(result),
@@ -252,7 +283,7 @@ def _execute_locked_job(
     )
     return {
         "success": False,
-        "status": "failure",
+        "status": final_status,
         "error": error_message,
         "execution_id": execution_id,
     }

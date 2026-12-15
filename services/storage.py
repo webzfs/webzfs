@@ -217,19 +217,34 @@ class FileStorageService:
         log_output: Optional[str] = None,
         receive_resume_token: Optional[str] = None,
         receive_resume_target: Optional[str] = None
-    ) -> None:
+    ) -> str:
         """Update an execution record
 
         receive_resume_token and receive_resume_target are only written when
         a value is supplied, so ordinary status updates never clobber the
         saved-state information recorded after a failed resumable receive.
         Pass an empty string to clear them.
+
+        When a cancel was requested for the execution (issue 318), a
+        'failure' status is stored as 'cancelled' and the error message
+        starts with the name of the user who cancelled it.
+
+        Returns:
+            The status that was stored.
         """
         with self._lock, self._interprocess_lock():
             data = self._read_json(self.history_file)
-            
+
             for execution in data.get('executions', []):
                 if execution['id'] == execution_id:
+                    cancelled_by = execution.get('cancel_requested')
+                    if status == 'failure' and cancelled_by:
+                        status = 'cancelled'
+                        cancel_text = f"Cancelled by {cancelled_by}."
+                        if error_message:
+                            error_message = f"{cancel_text}\n\n{error_message}"
+                        else:
+                            error_message = cancel_text
                     execution['status'] = status
                     execution['completed_at'] = completed_at
                     execution['duration_seconds'] = duration_seconds
@@ -247,7 +262,49 @@ class FileStorageService:
             
             self._write_json(self.history_file, data)
             self._write_log(f"Execution #{execution_id} completed: {status}")
-    
+            return status
+
+    def set_execution_processes(
+        self, execution_id: int, processes: List[Dict[str, Any]]
+    ) -> None:
+        """Store the operating system processes that do the transfer.
+
+        Each entry holds 'pid' and 'started' (the process start time).
+        The cancel function uses them to find the processes from any
+        worker and to detect a reused PID (issue 318).
+        """
+        with self._lock, self._interprocess_lock():
+            data = self._read_json(self.history_file)
+            for execution in data.get('executions', []):
+                if execution['id'] == execution_id:
+                    execution['processes'] = processes
+                    self._write_json(self.history_file, data)
+                    return
+
+    def request_execution_cancel(self, execution_id: int, user: str) -> bool:
+        """Record that a user cancelled a running execution.
+
+        The runner that owns the execution stores the status 'cancelled'
+        when its processes stop. See update_execution_record.
+
+        Returns:
+            True if the execution is in the running state.
+        """
+        with self._lock, self._interprocess_lock():
+            data = self._read_json(self.history_file)
+            for execution in data.get('executions', []):
+                if execution['id'] != execution_id:
+                    continue
+                if execution.get('status') != 'running':
+                    return False
+                execution['cancel_requested'] = user
+                self._write_json(self.history_file, data)
+                self._write_log(
+                    f"Execution #{execution_id} cancel requested by {user}"
+                )
+                return True
+        return False
+
     def clear_receive_resume_token(self, execution_id: int) -> bool:
         """Forget a stored receive_resume_token without touching other fields.
 
@@ -364,23 +421,26 @@ class FileStorageService:
     def mark_execution_failed(
         self,
         execution_id: int,
-        error_message: str = "Manually marked as failed by user"
+        error_message: str = "Manually marked as failed by user",
+        status: str = 'failure'
     ) -> bool:
-        """Mark a specific running execution as failed.
+        """Close the record of a running execution as failed.
 
-        This allows users to manually cancel/mark stale executions
-        from the UI without waiting for automatic cleanup.
+        This only changes the record. It does not stop a process; see
+        services/replication_cancel.py for that.
 
         Args:
             execution_id: The execution record ID.
             error_message: Reason for marking as failed.
+            status: Status to store. The cancel function passes
+                'cancelled' when no runner is left to close the record.
 
         Returns:
             True if the execution was found and updated.
         """
         now = datetime.now()
 
-        with self._lock:
+        with self._lock, self._interprocess_lock():
             data = self._read_json(self.history_file)
 
             for execution in data.get('executions', []):
@@ -396,15 +456,15 @@ class FileStorageService:
                 except (ValueError, TypeError):
                     duration = None
 
-                execution['status'] = 'failure'
+                execution['status'] = status
                 execution['completed_at'] = now.isoformat()
                 execution['duration_seconds'] = duration
                 execution['error_message'] = error_message
 
                 self._write_json(self.history_file, data)
                 self._write_log(
-                    f"Execution #{execution_id} manually marked as "
-                    f"failed: {error_message}"
+                    f"Execution #{execution_id} manually closed as "
+                    f"{status}: {error_message}"
                 )
                 return True
 
@@ -419,7 +479,7 @@ class FileStorageService:
         Returns:
             True if the record was found and deleted, False otherwise.
         """
-        with self._lock:
+        with self._lock, self._interprocess_lock():
             data = self._read_json(self.history_file)
             executions = data.get('executions', [])
             original_length = len(executions)

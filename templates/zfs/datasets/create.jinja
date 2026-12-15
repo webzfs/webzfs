@@ -779,7 +779,9 @@
 var datasetCreateSubmitting = false;
 
 function prepareDatasetCreate(event) {
-    const form = event.currentTarget;
+    // Use event.target. The Cockpit adapter listens on a parent element, so
+    // event.currentTarget is not the form there.
+    const form = event.target;
     if (!form || datasetCreateSubmitting) {
         return false;
     }

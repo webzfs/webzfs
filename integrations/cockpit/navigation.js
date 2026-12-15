@@ -86,8 +86,13 @@
 
     function submitForm(form, submitter, loadPage, download, showError) {
         try {
-            const method = (form.method || "GET").toUpperCase();
-            const action = form.getAttribute("action") || "/";
+            // A submit button can replace the form method and action with its
+            // formmethod and formaction attributes. The button values have
+            // priority, the same as in a native submission.
+            const buttonMethod = submitter && submitter.getAttribute("formmethod");
+            const buttonAction = submitter && submitter.getAttribute("formaction");
+            const method = (buttonMethod || form.method || "GET").toUpperCase();
+            const action = buttonAction || form.getAttribute("action") || "/";
             if (isDownloadForm(form)) {
                 const serialized = serializeForm(form, submitter);
                 download(action, {
@@ -113,6 +118,22 @@
         } catch (error) {
             showError(error.message);
         }
+    }
+
+    // The adapter listens for submit events on the root element, so the
+    // currentTarget of the event is the root element. A native inline
+    // onsubmit handler receives the form as currentTarget. This function
+    // returns an event view that gives the form as currentTarget.
+    function createFormEvent(event, form) {
+        return new Proxy(event, {
+            get(target, property) {
+                if (property === "currentTarget") {
+                    return form;
+                }
+                const value = target[property];
+                return typeof value === "function" ? value.bind(target) : value;
+            },
+        });
     }
 
     function install(root, loadPage, download, showError) {
@@ -162,20 +183,29 @@
                 return;
             }
 
+            // Cancel the native submission before the inline handler runs.
+            // A native POST goes to the Cockpit web server, which rejects it
+            // with "Method not allowed". This must not occur when the inline
+            // handler throws an error.
+            event.preventDefault();
+            event.stopImmediatePropagation();
+
             const submitHandler = form.getAttribute("data-webzfs-onsubmit")
                 || form.getAttribute("onsubmit");
             if (submitHandler) {
-                const result = global.Function(`return (function(event) { ${submitHandler} }).call(this, event);`)
-                    .call(form, event);
-                if (result === false) {
-                    event.preventDefault();
-                    event.stopImmediatePropagation();
+                try {
+                    const result = global.Function(`return (function(event) { ${submitHandler} }).call(this, event);`)
+                        .call(form, createFormEvent(event, form));
+                    if (result === false) {
+                        return;
+                    }
+                } catch (error) {
+                    console.error("WebZFS form submit handler failed:", error);
+                    showError(`The form could not be submitted: ${error.message}`);
                     return;
                 }
             }
 
-            event.preventDefault();
-            event.stopImmediatePropagation();
             submitForm(form, event.submitter, loadPage, download, showError);
         }, true);
     }

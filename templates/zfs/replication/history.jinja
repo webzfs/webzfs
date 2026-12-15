@@ -170,6 +170,8 @@
                                     <span class="badge-danger">Failed</span>
                                 {% elif execution.status == 'running' %}
                                     <span class="badge-warning animate-pulse">Running</span>
+                                {% elif execution.status == 'cancelled' %}
+                                    <span class="badge-warning" title="{{ execution.error_message or '' }}">Cancelled</span>
                                 {% else %}
                                     <span class="badge-warning">{{ execution.status|capitalize }}</span>
                                 {% endif %}

@@ -82,6 +82,23 @@ fi
 
 echo -e "${GREEN}✓${NC} Python $PYTHON_VERSION found ($PYTHON_CMD)"
 
+# Check that Python can create a virtual environment with pip (GitHub
+# issue #324). The venv module gets pip from the ensurepip module. Debian,
+# Ubuntu and their derivatives supply these modules in a separate package.
+# This script does not install packages.
+if ! "$PYTHON_CMD" -c "import venv, ensurepip" >/dev/null 2>&1; then
+    echo -e "${RED}Error: Python $PYTHON_VERSION cannot create a virtual environment with pip${NC}"
+    echo "The Python modules 'venv' and 'ensurepip' are necessary and were not found."
+    echo "Install the package for your distribution, then rerun this script:"
+    echo
+    echo "  Debian/Ubuntu/Proxmox: sudo apt install python${PYTHON_VERSION}-venv"
+    echo
+    echo "For other distributions, see the 'Prerequisites' section of README.md."
+    exit 1
+fi
+
+echo -e "${GREEN}✓${NC} Python venv and ensurepip modules found"
+
 if ! command_exists node; then
     echo -e "${RED}Error: Node.js is not installed${NC}"
     echo "Please install Node.js v22+ and try again"
@@ -113,6 +130,13 @@ echo
 cd "$SCRIPT_DIR"
 export HOME="$SCRIPT_DIR"
 export PYTHONPATH="$SCRIPT_DIR:$PYTHONPATH"
+
+# Remove a virtual environment that has no pip. A venv creation that failed
+# leaves a .venv directory without pip (GitHub issue #324).
+if [ -d "$VENV_DIR" ] && ! "$VENV_DIR/bin/python3" -m pip --version >/dev/null 2>&1; then
+    echo "Existing virtual environment has no pip, recreating..."
+    rm -rf "$VENV_DIR"
+fi
 
 # Create virtual environment if it doesn't exist
 if [ -d "$VENV_DIR" ]; then

@@ -3,9 +3,10 @@ Task Scheduler
 Registers WebZFS scheduled tasks with the operating system scheduler.
 
 This module started as the Syncoid-only job scheduler (issue #194) and
-was generalized for the Unified Scheduling Hub. It now manages four
+was generalized for the Unified Scheduling Hub. It now manages five
 task domains behind one common unit/cron naming scheme:
 
+    webzfs-task-sanoid-cron
     webzfs-task-syncoid-<id>
     webzfs-task-scrub-<id>
     webzfs-task-smart-<id>
@@ -70,9 +71,10 @@ def _generated_unit_dir() -> Path:
     unit_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
     return unit_dir
 
-TASK_TYPES = ("syncoid", "scrub", "smart", "health")
+TASK_TYPES = ("syncoid", "scrub", "smart", "health", "sanoid")
 
 TASK_TYPE_LABELS = {
+    "sanoid": "Sanoid snapshot",
     "syncoid": "Syncoid replication",
     "scrub": "Pool scrub",
     "smart": "SMART self-test",
@@ -82,6 +84,16 @@ TASK_TYPE_LABELS = {
 
 def _is_linux() -> bool:
     return platform.system() == "Linux"
+
+
+def systemd_is_missing() -> bool:
+    """Return True on a Linux host where systemd is not the init system.
+
+    The directory /run/systemd/system exists only when systemd is the
+    running init system. Scheduled tasks on Linux are systemd timers, so
+    they cannot be registered on such a host (GitHub issue #327).
+    """
+    return _is_linux() and not os.path.isdir("/run/systemd/system")
 
 
 def _python_executable() -> str:
@@ -204,6 +216,23 @@ def collect_scheduled_tasks() -> List[Dict[str, Any]]:
     except Exception as read_error:
         logger.warning(f"Could not read SMART scheduled tests: {read_error}")
 
+    # Sanoid has no schedule store. One fixed 'sanoid --cron' task is
+    # necessary only when Sanoid is installed, at least one dataset is
+    # configured, and no schedule outside WebZFS runs Sanoid already.
+    try:
+        from services.sanoid import SanoidService
+        sanoid_service = SanoidService()
+        if sanoid_service.get_schedule_state()["state"] == "managed":
+            tasks.append({
+                "task_type": "sanoid",
+                "task_id": sanoid_service.CRON_TASK_ID,
+                "schedule": sanoid_service.CRON_SCHEDULE,
+                "enabled": True,
+                "description": "sanoid --cron",
+            })
+    except Exception as read_error:
+        logger.warning(f"Could not read Sanoid schedule state: {read_error}")
+
     return tasks
 
 
@@ -292,6 +321,27 @@ class TaskScheduler:
                 self._remove_systemd_units(task_type, task_id)
         else:
             self._sync_crontab_block()
+
+    def sync_sanoid(self) -> None:
+        """Add or remove the 'sanoid --cron' task to match the Sanoid state.
+
+        Call this after a dataset is added to or removed from the Sanoid
+        configuration.
+        """
+        from services.sanoid import SanoidService
+        sanoid_service = SanoidService()
+        managed = sanoid_service.get_schedule_state()["state"] == "managed"
+        self.register_task(
+            task_type="sanoid",
+            task_id=sanoid_service.CRON_TASK_ID,
+            schedule=sanoid_service.CRON_SCHEDULE,
+            description="sanoid --cron",
+            enabled=managed,
+        )
+
+    def unmanaged_crontab_text(self) -> str:
+        """Return the crontab of the current user without the WebZFS blocks."""
+        return self._strip_managed_blocks(self._read_crontab())
 
     def sync_all(self) -> None:
         """Reconcile OS scheduler state with all four schedule stores.

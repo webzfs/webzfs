@@ -314,17 +314,61 @@
                 if (!eventType || eventType === "submit") {
                     return;
                 }
-                const runHandler = global.Function("event", attribute.value);
-                element.addEventListener(eventType, function (event) {
-                    const result = runHandler.call(this, event);
-                    if (result === false) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                    }
-                });
+                bindHandler(element, eventType, attribute.value);
                 element.removeAttribute(attribute.name);
             });
         });
+    }
+
+    function bindHandler(element, eventType, source) {
+        const runHandler = global.Function("event", source);
+        element.addEventListener(eventType, function (event) {
+            const result = runHandler.call(this, event);
+            if (result === false) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+        });
+    }
+
+    // Convert the native inline event attributes of one element. Page
+    // scripts insert HTML with attributes such as onclick and ondrop after
+    // the page is rendered. The Cockpit content security policy blocks these
+    // attributes, so each one is replaced with a normal event listener.
+    function convertInlineHandlers(element) {
+        Array.from(element.attributes || []).forEach(attribute => {
+            if (!/^on[a-z]+$/i.test(attribute.name)) {
+                return;
+            }
+            const eventType = attribute.name.slice(2).toLowerCase();
+            const source = global.WebZFSAssets.rewriteHandlerValue(attribute.value);
+            element.removeAttribute(attribute.name);
+            if (eventType === "submit") {
+                // The form bridge in navigation.js runs submit handlers.
+                element.setAttribute("data-webzfs-onsubmit", source);
+                return;
+            }
+            try {
+                bindHandler(element, eventType, source);
+            } catch (error) {
+                console.error("WebZFS inline handler could not be converted:", error);
+            }
+        });
+    }
+
+    function installDynamicHandlerConversion() {
+        const observer = new global.MutationObserver(mutations => {
+            mutations.forEach(mutation => {
+                mutation.addedNodes.forEach(node => {
+                    if (node.nodeType !== 1) {
+                        return;
+                    }
+                    convertInlineHandlers(node);
+                    node.querySelectorAll("*").forEach(convertInlineHandlers);
+                });
+            });
+        });
+        observer.observe(root, { childList: true, subtree: true });
     }
 
     function setModalOpen(dialogId, open) {
@@ -517,6 +561,7 @@
             reload: () => loadPage(currentPath),
         };
         global.WebZFSNavigation.install(root, loadPage, download, showError);
+        installDynamicHandlerConversion();
         installHtmxCompatibility();
         installHtmxErrorHandling();
         installAssetErrorHandling();

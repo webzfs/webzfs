@@ -164,11 +164,75 @@ else
     echo -e "${GREEN}✓${NC} Virtual environment Python ${VENV_PYTHON_VERSION} meets the minimum (${MINIMUM_PYTHON_VERSION})"
 fi
 
+# Check that the virtual environment has pip (GitHub issue #324). A venv
+# creation that failed leaves a .venv directory without pip, and the
+# dependency update cannot run in it. Rebuild such a virtual environment.
+# The -B option prevents bytecode files owned by root in the venv.
+if [ "$REBUILD_VENV" = false ] && ! "${VENV_DIR}/bin/python3" -B -m pip --version >/dev/null 2>&1; then
+    echo
+    echo -e "${YELLOW}Virtual environment repair required:${NC}"
+    echo "  The existing virtual environment has no pip."
+
+    NEW_PYTHON_CMD=$(find_python) || true
+    if [ -z "$NEW_PYTHON_CMD" ]; then
+        echo -e "${RED}Error: No Python ${MINIMUM_PYTHON_VERSION}+ interpreter found on this system${NC}"
+        echo "Please install Python ${MINIMUM_PYTHON_VERSION} or newer with your package manager"
+        echo "and run this update script again."
+        exit 1
+    fi
+
+    NEW_PYTHON_PATH=$(command -v "$NEW_PYTHON_CMD")
+    NEW_PYTHON_VERSION=$("$NEW_PYTHON_CMD" -c 'import sys; print(".".join(map(str, sys.version_info[:2])))')
+    echo "  Rebuilding the virtual environment with Python ${NEW_PYTHON_VERSION}."
+    echo "  All Python dependencies will be reinstalled."
+    REBUILD_VENV=true
+fi
+
+# Before a rebuild, check that the new Python can create a virtual
+# environment with pip. The venv module gets pip from the ensurepip module.
+# Debian, Ubuntu and their derivatives supply these modules in a separate
+# package. The updater does not install packages. It stops here, before the
+# service is stopped and before any file is changed.
+if [ "$REBUILD_VENV" = true ] && ! "$NEW_PYTHON_PATH" -c "import venv, ensurepip" >/dev/null 2>&1; then
+    echo -e "${RED}Error: Python $NEW_PYTHON_VERSION cannot create a virtual environment with pip${NC}"
+    echo "The Python modules 'venv' and 'ensurepip' are necessary and were not found."
+    echo "Install the package for your distribution, then rerun this update script:"
+    echo
+    echo "  Debian/Ubuntu/Proxmox: sudo apt install python${NEW_PYTHON_VERSION}-venv"
+    echo
+    echo "For other distributions, see the 'Prerequisites' section of README.md."
+    echo "No WebZFS files or services have been changed."
+    exit 1
+fi
+
 echo
+
+# Check for systemd (GitHub issue #327). See install_linux.sh for the
+# reason for the two conditions. Without systemd this updater cannot
+# stop or start WebZFS, so the administrator must stop it first.
+SYSTEMD_AVAILABLE=true
+if ! command_exists systemctl || [ ! -d /run/systemd/system ]; then
+    SYSTEMD_AVAILABLE=false
+    echo -e "${YELLOW}WARNING: systemd is not the init system on this host.${NC}"
+    echo "WebZFS on Linux supports systemd only. This updater cannot stop or"
+    echo "start WebZFS on this host, and scheduled tasks are not registered."
+    echo "Stop WebZFS before you continue. If you started it with the manual"
+    echo "start script, the command is:"
+    echo "  sudo kill \$(cat $INSTALL_DIR/.config/webzfs/webzfs_manual_start.pid)"
+    echo
+    printf "Is WebZFS stopped? (press y to continue): "
+    read -r STOPPED_CONFIRMED || STOPPED_CONFIRMED=""
+    if [ "$STOPPED_CONFIRMED" != "y" ] && [ "$STOPPED_CONFIRMED" != "Y" ]; then
+        echo
+        echo -e "${RED}Update stopped.${NC} No changes were made."
+        exit 1
+    fi
+    echo
+fi
 
 # Check if service is running
 SERVICE_WAS_RUNNING=false
-if systemctl is-active --quiet webzfs 2>/dev/null; then
+if [ "$SYSTEMD_AVAILABLE" = true ] && systemctl is-active --quiet webzfs 2>/dev/null; then
     SERVICE_WAS_RUNNING=true
     echo "Stopping WebZFS service..."
     systemctl stop webzfs
@@ -398,16 +462,20 @@ cd /opt/webzfs
 REBUILD_VENV="$REBUILD_VENV"
 NEW_PYTHON_PATH="$NEW_PYTHON_PATH"
 
+# Start a new log file. The output of the venv and pip commands goes to it.
+: > update_log.txt
+
 # Rebuild the virtual environment if a Python version upgrade is required
+# or if the existing virtual environment has no pip
 if [ "\$REBUILD_VENV" = "true" ]; then
     echo "Rebuilding virtual environment with \$NEW_PYTHON_PATH..."
     rm -rf .venv
-    "\$NEW_PYTHON_PATH" -m venv .venv
+    "\$NEW_PYTHON_PATH" -m venv .venv >> update_log.txt 2>&1
     echo "Virtual environment recreated"
 fi
 
 echo "Upgrading pip in virtual environment..."
-.venv/bin/python3 -m pip install --upgrade pip > update_log.txt 2>&1
+.venv/bin/python3 -m pip install --upgrade pip >> update_log.txt 2>&1
 
 echo "Updating Python dependencies..."
 .venv/bin/pip install -r requirements.txt >> update_log.txt 2>&1
@@ -421,6 +489,11 @@ chown "$WEBZFS_USER:$WEBZFS_USER" "$TEMP_UPDATE_SCRIPT"
 # Run the update script as the webzfs user
 if ! su -s /bin/bash "$WEBZFS_USER" -c "bash $TEMP_UPDATE_SCRIPT"; then
     echo -e "${RED}Error: Update failed${NC}"
+    if [ -s "$LOG_FILE" ]; then
+        echo "Last lines of $LOG_FILE:"
+        tail -n 20 "$LOG_FILE"
+        echo
+    fi
     echo "Check $LOG_FILE for details"
     rm -f "$TEMP_UPDATE_SCRIPT"
     exit 1
@@ -436,14 +509,16 @@ echo
 
 # With the application stopped, remove verified legacy units and recreate
 # schedules before starting the service. Also reconcile when it remains stopped.
-if ! migrate_legacy_units; then
+# Both steps need systemd and are skipped without it.
+if [ "$SYSTEMD_AVAILABLE" != true ]; then
+    echo "Scheduler steps skipped because systemd is not available."
+elif ! migrate_legacy_units; then
     echo "Legacy scheduler migration failed; existing unit files were retained."
     if [ "$SERVICE_WAS_RUNNING" = true ]; then
         systemctl start webzfs
     fi
     exit 1
-fi
-if ! su -s /bin/bash "$WEBZFS_USER" -c \
+elif ! su -s /bin/bash "$WEBZFS_USER" -c \
     "cd '$INSTALL_DIR' && HOME='$INSTALL_DIR' '$VENV_DIR/bin/python' -c 'from services.job_scheduler import TaskScheduler; TaskScheduler().sync_all()'"; then
     echo "Scheduler reconciliation failed. Check the scheduling page and service logs."
     if [ "$SERVICE_WAS_RUNNING" = true ]; then
@@ -453,7 +528,10 @@ if ! su -s /bin/bash "$WEBZFS_USER" -c \
 fi
 
 # Restart service if it was running
-if [ "$SERVICE_WAS_RUNNING" = true ]; then
+if [ "$SYSTEMD_AVAILABLE" != true ]; then
+    echo "Start WebZFS with your own init script or with:"
+    echo "  sudo $INSTALL_DIR/start_webzfs_manually_because_I_dont_like_systemd.sh"
+elif [ "$SERVICE_WAS_RUNNING" = true ]; then
     echo "Restarting WebZFS service..."
     systemctl daemon-reload
     systemctl start webzfs
@@ -477,11 +555,17 @@ echo "========================================"
 echo
 echo "WebZFS has been updated at: $INSTALL_DIR"
 echo
-echo "To check the service status:"
-echo "  sudo systemctl status webzfs"
-echo
-echo "To view logs:"
-echo "  sudo journalctl -u webzfs -f"
+if [ "$SYSTEMD_AVAILABLE" = true ]; then
+    echo "To check the service status:"
+    echo "  sudo systemctl status webzfs"
+    echo
+    echo "To view logs:"
+    echo "  sudo journalctl -u webzfs -f"
+else
+    echo -e "${YELLOW}systemd is not available on this host.${NC}"
+    echo "Scheduled tasks, the System Services page and the ZED start and stop"
+    echo "buttons do not operate without systemd."
+fi
 echo
 echo "To access the web interface:"
 echo "  http://localhost:26619"

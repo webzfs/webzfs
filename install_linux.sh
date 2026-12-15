@@ -42,6 +42,45 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
+# Check for systemd before any change is made (GitHub issue #327).
+# WebZFS on Linux supports systemd only. Two conditions are necessary:
+# the systemctl command is installed, and systemd is the running init
+# system. The directory /run/systemd/system exists only when systemd is
+# the running init system. A host can have the systemctl command with a
+# different init system (container, chroot, second init system installed).
+SYSTEMD_AVAILABLE=true
+if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+    SYSTEMD_AVAILABLE=false
+    if command -v systemctl >/dev/null 2>&1; then
+        SYSTEMCTL_STATE="found"
+    else
+        SYSTEMCTL_STATE="not found"
+    fi
+    RUNNING_INIT=$(cat /proc/1/comm 2>/dev/null || true)
+    echo -e "${YELLOW}WARNING: systemd is not the init system on this host.${NC}"
+    echo "  systemctl command: ${SYSTEMCTL_STATE}"
+    echo "  running init:      ${RUNNING_INIT:-unknown}"
+    echo
+    echo "WebZFS on Linux supports systemd only. Without systemd:"
+    echo "  - The installer does not create a service. You must start WebZFS"
+    echo "    with your own init script."
+    echo "  - Scheduled tasks do not run (Syncoid jobs, scrubs, SMART tests,"
+    echo "    health reports, the Sanoid snapshot schedule)."
+    echo "  - The System Services page and the ZED start and stop buttons do"
+    echo "    not operate."
+    echo "See https://github.com/webzfs/webzfs/discussions/60"
+    echo
+    printf "Continue the installation without systemd? (y/N): "
+    read -r SYSTEMD_CONFIRMED || SYSTEMD_CONFIRMED=""
+    if [ "$SYSTEMD_CONFIRMED" != "y" ] && [ "$SYSTEMD_CONFIRMED" != "Y" ]; then
+        echo
+        echo -e "${RED}Installation stopped.${NC} No changes were made."
+        exit 1
+    fi
+    echo "Continuing without systemd."
+    echo
+fi
+
 # Confirm that the administrator installed the distribution packages
 # documented in the README.md Prerequisites section before any changes
 # are made. Installation must not continue without an explicit 'y'.
@@ -105,6 +144,25 @@ if [ "$PYTHON_MAJOR" -lt 3 ] || { [ "$PYTHON_MAJOR" -eq 3 ] && [ "$PYTHON_MINOR"
 fi
 
 echo -e "${GREEN}✓${NC} Python $PYTHON_VERSION found ($PYTHON_CMD)"
+
+# Check that Python can create a virtual environment with pip (GitHub
+# issue #324). The installer creates the virtual environment with the venv
+# module, and the venv module gets pip from the ensurepip module. Debian,
+# Ubuntu and their derivatives supply these modules in a separate package.
+# The installer does not install packages. It stops here, before any change
+# is made to the host.
+if ! "$PYTHON_CMD" -c "import venv, ensurepip" >/dev/null 2>&1; then
+    echo -e "${RED}Error: Python $PYTHON_VERSION cannot create a virtual environment with pip${NC}"
+    echo "The Python modules 'venv' and 'ensurepip' are necessary and were not found."
+    echo "Install the package for your distribution, then rerun this installer:"
+    echo
+    echo "  Debian/Ubuntu/Proxmox: sudo apt install python${PYTHON_VERSION}-venv"
+    echo
+    echo "For other distributions, see the 'Prerequisites' section of README.md."
+    exit 1
+fi
+
+echo -e "${GREEN}✓${NC} Python venv and ensurepip modules found"
 
 # Node.js and npm are not required to install WebZFS (GitHub issue #277).
 # The built stylesheet (static/css/styles.css) and the vendored JavaScript
@@ -319,28 +377,42 @@ cd /opt/webzfs
 PYTHON_PATH="$PYTHON_PATH"
 EXPECTED_VERSION="$PYTHON_VERSION"
 
+# Start a new log file. The output of the venv and pip commands goes to it.
+: > install_log.txt
+
 # Create virtual environment
-# Recreate it if an existing venv was built with a different Python version,
-# since native extension modules are not compatible across Python ABIs.
+# Use an existing venv only when it has the expected Python version and pip.
+# Recreate it if it was built with a different Python version, since native
+# extension modules are not compatible across Python ABIs.
+# Recreate it if it has no pip. A venv creation that failed leaves a .venv
+# directory without pip (GitHub issue #324).
+CREATE_VENV=true
 if [ -d ".venv" ]; then
     EXISTING_VERSION=""
     if [ -x ".venv/bin/python3" ]; then
         EXISTING_VERSION=\$(.venv/bin/python3 -c 'import sys; print(".".join(map(str, sys.version_info[:2])))' 2>/dev/null || true)
     fi
-    if [ "\$EXISTING_VERSION" = "\$EXPECTED_VERSION" ]; then
-        echo "Virtual environment already exists (Python \$EXISTING_VERSION)"
-    else
+    if [ "\$EXISTING_VERSION" != "\$EXPECTED_VERSION" ]; then
         echo "Existing virtual environment uses Python '\$EXISTING_VERSION', recreating with Python \$EXPECTED_VERSION..."
+    elif ! .venv/bin/python3 -m pip --version >/dev/null 2>&1; then
+        echo "Existing virtual environment has no pip, recreating with Python \$EXPECTED_VERSION..."
+    else
+        echo "Virtual environment already exists (Python \$EXISTING_VERSION)"
+        CREATE_VENV=false
+    fi
+    if [ "\$CREATE_VENV" = "true" ]; then
         rm -rf .venv
-        \$PYTHON_PATH -m venv .venv
     fi
 else
     echo "Creating Python virtual environment..."
-    \$PYTHON_PATH -m venv .venv
+fi
+
+if [ "\$CREATE_VENV" = "true" ]; then
+    \$PYTHON_PATH -m venv .venv >> install_log.txt 2>&1
 fi
 
 echo "Installing/upgrading pip in virtual environment..."
-.venv/bin/python3 -m pip install --upgrade pip > install_log.txt 2>&1
+.venv/bin/python3 -m pip install --upgrade pip >> install_log.txt 2>&1
 
 echo "Installing Python dependencies in virtual environment..."
 .venv/bin/pip install -r requirements.txt >> install_log.txt 2>&1
@@ -364,6 +436,11 @@ chown "$WEBZFS_USER:$WEBZFS_USER" "$TEMP_INSTALL_SCRIPT"
 # Run the install script as the webzfs user
 if ! su -s /bin/bash "$WEBZFS_USER" -c "bash $TEMP_INSTALL_SCRIPT"; then
     echo -e "${RED}Error: Installation failed${NC}"
+    if [ -s "$LOG_FILE" ]; then
+        echo "Last lines of $LOG_FILE:"
+        tail -n 20 "$LOG_FILE"
+        echo
+    fi
     echo "Check $LOG_FILE for details"
     unlink "$TEMP_INSTALL_SCRIPT"
     exit 1
@@ -406,7 +483,9 @@ echo -e "${GREEN}✓${NC} Sudo permissions configured"
 
 echo
 
-# Create systemd service file
+# Create systemd service file. This section is skipped on a host without
+# systemd (GitHub issue #327).
+if [ "$SYSTEMD_AVAILABLE" = true ]; then
 SYSTEMD_SERVICE="/etc/systemd/system/webzfs.service"
 echo "Creating systemd service file..."
 
@@ -459,6 +538,9 @@ else
     echo "  sudo systemctl enable webzfs"
     echo "  sudo systemctl start webzfs"
 fi
+else
+    echo -e "${YELLOW}No service was created because systemd is not available.${NC}"
+fi
 
 echo
 echo "========================================"
@@ -471,11 +553,21 @@ echo
 echo "To start the application manually:"
 echo "  sudo -u $WEBZFS_USER $INSTALL_DIR/run.sh"
 echo
-echo "To manage the service:"
-echo "  sudo systemctl start webzfs"
-echo "  sudo systemctl stop webzfs"
-echo "  sudo systemctl restart webzfs"
-echo "  sudo systemctl status webzfs"
+if [ "$SYSTEMD_AVAILABLE" = true ]; then
+    echo "To manage the service:"
+    echo "  sudo systemctl start webzfs"
+    echo "  sudo systemctl stop webzfs"
+    echo "  sudo systemctl restart webzfs"
+    echo "  sudo systemctl status webzfs"
+else
+    echo -e "${YELLOW}systemd is not available on this host. No service was created.${NC}"
+    echo "To start WebZFS manually (add --daemon to run it in the background):"
+    echo "  sudo $INSTALL_DIR/start_webzfs_manually_because_I_dont_like_systemd.sh"
+    echo "To start WebZFS at boot, call that script with --daemon from your init"
+    echo "system."
+    echo "Scheduled tasks, the System Services page and the ZED start and stop"
+    echo "buttons do not operate without systemd."
+fi
 echo
 echo "To access the web interface:"
 echo "  http://localhost:26619"

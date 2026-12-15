@@ -8,6 +8,7 @@ from typing import List, Dict, Any, Optional
 from pathlib import Path
 
 from services.ssh_connection import validate_ssh_host
+from services.syncoid import SYNCOID_COMPRESSION_VALUES
 
 
 # Strict cron field validation patterns
@@ -35,7 +36,7 @@ JOB_NAME_PATTERN = re.compile(r'^[a-zA-Z0-9_\- ]+$')
 BANDWIDTH_PATTERN = re.compile(r'^[0-9]+[KMGkmg]?$')
 
 # Valid compression algorithms
-VALID_COMPRESSION = {'gzip', 'lz4', 'zstd', 'lzo', 'none'}
+VALID_COMPRESSION = set(SYNCOID_COMPRESSION_VALUES)
 
 
 class CronService:

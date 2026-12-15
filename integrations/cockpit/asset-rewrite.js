@@ -41,6 +41,17 @@
             .join(", ");
     }
 
+    // Replace browser navigation calls in handler code with the adapter
+    // navigation functions.
+    function rewriteHandlerValue(value) {
+        return String(value)
+            .replace(/(?:window\.)?location\.reload\(\)/g, "WebZFSApp.reload()")
+            .replace(
+                /window\.location\.href\s*=\s*([^;]+);?/g,
+                "WebZFSApp.navigate($1)"
+            );
+    }
+
     function rewriteDocumentAssets(documentNode) {
         documentNode.querySelectorAll("[src]").forEach(element => {
             element.setAttribute("src", rewriteStaticUrl(element.getAttribute("src")));
@@ -84,12 +95,7 @@
                 if (!isBehavior) {
                     return;
                 }
-                let value = attribute.value;
-                value = value.replace(/(?:window\.)?location\.reload\(\)/g, "WebZFSApp.reload()" );
-                value = value.replace(
-                    /window\.location\.href\s*=\s*([^;]+);?/g,
-                    "WebZFSApp.navigate($1)"
-                );
+                const value = rewriteHandlerValue(attribute.value);
                 if (/^on[a-z]+$/i.test(attribute.name)) {
                     element.setAttribute(`data-webzfs-${attribute.name.toLowerCase()}`, value);
                     element.removeAttribute(attribute.name);
@@ -140,6 +146,7 @@
     const api = {
         getPagePresentation,
         rewriteDocumentAssets,
+        rewriteHandlerValue,
         rewriteResponseHtml,
         rewriteSrcset,
         rewriteStaticUrl,

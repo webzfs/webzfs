@@ -15,6 +15,28 @@
         <div class="flex flex-col gap-4">
 
             <!-- Unified Scheduling Hub -->
+            {% if not scheduling_available %}
+            <!-- Linux host without systemd (GitHub issue #327): the card stays
+                 visible but is not a link, and the scheduling routes reply 403. -->
+            <div class="card opacity-60 animate-fade-in" aria-disabled="true">
+                <div class="card-body py-4">
+                    <div class="flex items-center gap-4">
+                        <div class="p-3 bg-bg-elevated-2 rounded-lg flex-shrink-0">
+                            <svg class="w-7 h-7 text-text-tertiary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                            </svg>
+                        </div>
+                        <div class="flex-1 min-w-0">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h2 class="text-xl font-semibold text-text-secondary">Scheduling</h2>
+                                <span class="badge-secondary">Requires systemd</span>
+                            </div>
+                            <p class="text-text-tertiary text-sm mt-0.5">Not available on this host. WebZFS on Linux uses systemd timers to run scheduled tasks, and systemd is not the init system here. Scrubs, SMART tests, health checks and replication jobs do not run on a schedule.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            {% else %}
             <a href="/utils/scheduling" class="card animate-fade-in hover:scale-[1.01] transition-transform duration-200 group">
                 <div class="card-body py-4">
                     <div class="flex items-center gap-4">
@@ -36,6 +58,7 @@
                     </div>
                 </div>
             </a>
+            {% endif %}
 
             <!-- SMART Monitoring -->
             <a href="/utils/smart" class="card animate-fade-in hover:scale-[1.01] transition-transform duration-200 group" style="animation-delay: 0.05s;">
