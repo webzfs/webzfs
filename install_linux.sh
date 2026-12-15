@@ -145,6 +145,25 @@ fi
 
 echo -e "${GREEN}✓${NC} Python $PYTHON_VERSION found ($PYTHON_CMD)"
 
+# Check that Python can create a virtual environment with pip (GitHub
+# issue #324). The installer creates the virtual environment with the venv
+# module, and the venv module gets pip from the ensurepip module. Debian,
+# Ubuntu and their derivatives supply these modules in a separate package.
+# The installer does not install packages. It stops here, before any change
+# is made to the host.
+if ! "$PYTHON_CMD" -c "import venv, ensurepip" >/dev/null 2>&1; then
+    echo -e "${RED}Error: Python $PYTHON_VERSION cannot create a virtual environment with pip${NC}"
+    echo "The Python modules 'venv' and 'ensurepip' are necessary and were not found."
+    echo "Install the package for your distribution, then rerun this installer:"
+    echo
+    echo "  Debian/Ubuntu/Proxmox: sudo apt install python${PYTHON_VERSION}-venv"
+    echo
+    echo "For other distributions, see the 'Prerequisites' section of README.md."
+    exit 1
+fi
+
+echo -e "${GREEN}✓${NC} Python venv and ensurepip modules found"
+
 # Node.js and npm are not required to install WebZFS (GitHub issue #277).
 # The built stylesheet (static/css/styles.css) and the vendored JavaScript
 # (static/vendor/) are committed to the repository. Verify the stylesheet
@@ -358,28 +377,42 @@ cd /opt/webzfs
 PYTHON_PATH="$PYTHON_PATH"
 EXPECTED_VERSION="$PYTHON_VERSION"
 
+# Start a new log file. The output of the venv and pip commands goes to it.
+: > install_log.txt
+
 # Create virtual environment
-# Recreate it if an existing venv was built with a different Python version,
-# since native extension modules are not compatible across Python ABIs.
+# Use an existing venv only when it has the expected Python version and pip.
+# Recreate it if it was built with a different Python version, since native
+# extension modules are not compatible across Python ABIs.
+# Recreate it if it has no pip. A venv creation that failed leaves a .venv
+# directory without pip (GitHub issue #324).
+CREATE_VENV=true
 if [ -d ".venv" ]; then
     EXISTING_VERSION=""
     if [ -x ".venv/bin/python3" ]; then
         EXISTING_VERSION=\$(.venv/bin/python3 -c 'import sys; print(".".join(map(str, sys.version_info[:2])))' 2>/dev/null || true)
     fi
-    if [ "\$EXISTING_VERSION" = "\$EXPECTED_VERSION" ]; then
-        echo "Virtual environment already exists (Python \$EXISTING_VERSION)"
-    else
+    if [ "\$EXISTING_VERSION" != "\$EXPECTED_VERSION" ]; then
         echo "Existing virtual environment uses Python '\$EXISTING_VERSION', recreating with Python \$EXPECTED_VERSION..."
+    elif ! .venv/bin/python3 -m pip --version >/dev/null 2>&1; then
+        echo "Existing virtual environment has no pip, recreating with Python \$EXPECTED_VERSION..."
+    else
+        echo "Virtual environment already exists (Python \$EXISTING_VERSION)"
+        CREATE_VENV=false
+    fi
+    if [ "\$CREATE_VENV" = "true" ]; then
         rm -rf .venv
-        \$PYTHON_PATH -m venv .venv
     fi
 else
     echo "Creating Python virtual environment..."
-    \$PYTHON_PATH -m venv .venv
+fi
+
+if [ "\$CREATE_VENV" = "true" ]; then
+    \$PYTHON_PATH -m venv .venv >> install_log.txt 2>&1
 fi
 
 echo "Installing/upgrading pip in virtual environment..."
-.venv/bin/python3 -m pip install --upgrade pip > install_log.txt 2>&1
+.venv/bin/python3 -m pip install --upgrade pip >> install_log.txt 2>&1
 
 echo "Installing Python dependencies in virtual environment..."
 .venv/bin/pip install -r requirements.txt >> install_log.txt 2>&1
@@ -403,6 +436,11 @@ chown "$WEBZFS_USER:$WEBZFS_USER" "$TEMP_INSTALL_SCRIPT"
 # Run the install script as the webzfs user
 if ! su -s /bin/bash "$WEBZFS_USER" -c "bash $TEMP_INSTALL_SCRIPT"; then
     echo -e "${RED}Error: Installation failed${NC}"
+    if [ -s "$LOG_FILE" ]; then
+        echo "Last lines of $LOG_FILE:"
+        tail -n 20 "$LOG_FILE"
+        echo
+    fi
     echo "Check $LOG_FILE for details"
     unlink "$TEMP_INSTALL_SCRIPT"
     exit 1
