@@ -1229,7 +1229,9 @@ function hideLoadKeyModal() {
 }
 
 function prepareKeyLoad(event) {
-    var form = event.currentTarget;
+    // Use event.target. The Cockpit adapter listens on a parent element, so
+    // event.currentTarget is not the form there.
+    var form = event.target;
     if (!form || keyLoadSubmitting) return false;
     if (!form.checkValidity()) {
         form.reportValidity();
