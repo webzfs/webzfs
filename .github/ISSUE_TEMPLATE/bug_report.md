@@ -25,5 +25,16 @@ Steps to reproduce the behavior:
 **Screenshots**
 If applicable, add screenshots to help explain your problem.
 
+**Logs**
+
+If you are on linux please attach: 
+- service webzfs status
+- journalctl -u webzfs | tail -200
+
+If you are on one of the BSDs please attach: 
+- service webzfs status (FreeBSD) or /etc/rc.d/webzfs status (NetBSD)
+- grep -i zfs /var/log/messages | tail -200
+- cat /opt/webzfs/gunicorn.log | tail -200
+
 **Additional context**
 Add any other context about the problem here.
