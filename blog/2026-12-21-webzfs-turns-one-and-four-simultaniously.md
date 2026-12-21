@@ -77,7 +77,8 @@ A lot.  I'm a pretty straight shooter and I dont have any problem admitting when
 
 ## People are actually using this
 
-As for the writing of this post, WebZFS has 255 stars on github.  And while github only displays a rolling 2 week window of data under insights, I'm seeing about the same traffic consistently. ~400 clones, and ~250 unique clones every week. (See blog/images/github-traffic-1.jpg)
+As for the writing of this post, WebZFS has 255 stars on github.  And while github only displays a rolling 2 week window of data under insights, I'm seeing about the same traffic consistently. ~400 clones, and ~250 unique clones every week.  
+![](./images/github-traffic-1.jpg)
 
 I built WebZFS for me. I figured that if anyone else ever used it, it would be homelabbers and the odd SOHO setup.
 
@@ -102,12 +103,12 @@ I still kinda want to do a Illumos/SmartOS version just to drive the point home 
 
 ## What didn't change
 
-A year of features later, the rules are the same as when it lived on my Gitea:
+The rules are the same as when I was working on it on my local Gitea:
 
-- It is a front end to the tools you already trust. No database, no hidden state.
-- It binds to localhost. If you want to expose it to the world you can go change that, and then you get to be the idiot. I'm not going to do it for you by default.
-- You still cannot destroy a pool or a dataset from the UI, and it won't run `zpool upgrade` for you. Some decisions should be made at a command line, on purpose.
-- It will not manage your VMs, your containers, or your shares. If you try to optimize for everything, you optimize for nothing. Projects like Sylve are doing great work on the bhyve side, and I'd much prefer two tools that are each good at their job over one that is mediocre at both.
+- It is a front end to the tools you already trust. No database. No hidden state. The system is the source of truth. 
+- It binds to localhost ony. If you want to expose it to the world; you can go change that and then you get to be the idiot. I'm not going to do it for you by default.
+- You still cannot destroy a pool or a dataset from the UI. Some actions should be made at a command line.
+- It will not manage your VMs, your containers, or your shares. There's an old saying, "If you try to optimize for everything, you optimize for nothing." Projects like Sylve are doing great work on the bhyve side, and I'd much rather have two tools that are each good at their job over one that is mediocre at both.
 
 ---
 
