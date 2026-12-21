@@ -4,7 +4,7 @@ date: 2026-12-21
 tags: [anniversary, announcement, thoughts]
 ---
 
-# WebZFS Turns One
+# WebZFS Anniversary
 
 ![](./images/cake.gif)
 
