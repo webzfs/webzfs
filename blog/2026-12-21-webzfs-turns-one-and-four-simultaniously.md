@@ -77,7 +77,7 @@ A lot.  I'm a pretty straight shooter and I dont have any problem admitting when
 
 ## People are actually using this
 
-As for the writing of this post, WebZFS has 255 stars on github.  And while github only displays a rolling 2 week window of data under insights, I'm seeing about the same traffic consistently. ~400 clones, and ~250 unique clones every week.  
+As for the writing of this post, WebZFS has 255 stars on github (what an ironic number).  And while github only displays a rolling 2 week window of data under insights, I'm seeing about the same traffic consistently. ~400 clones, and ~250 unique clones every week.  
 ![](./images/github-traffic-1.jpg)
 
 I built WebZFS for me. I figured that if anyone else ever used it, it would be homelabbers and the odd SOHO setup.
