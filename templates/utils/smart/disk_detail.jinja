@@ -250,7 +250,9 @@
     <div class="bg-bg-elevated rounded-lg p-6">
         <h2 class="text-xl font-bold text-text-primary mb-4">Actions</h2>
         <div class="flex flex-wrap gap-2">
-            {% if smart_data.info.smart_enabled %}
+            {% if smart_data.info.is_nvme %}
+            {# SMART is always on for NVMe drives. There is nothing to enable or disable. #}
+            {% elif smart_data.info.smart_enabled %}
             <form method="post" action="/utils/smart/disk/{{ disk_path.lstrip('/') }}/disable" class="inline" id="form-disable-smart" hx-boost="false">
                 <button type="button" 
                         class="bg-orange-600 hover:bg-orange-700 text-text-primary px-4 py-2 rounded"

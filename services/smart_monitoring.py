@@ -188,7 +188,13 @@ class SMARTMonitoringService:
                 [smartctl, '-a', disk],
                 check=False  # Some info available even on error
             )
-            
+
+            info = self._parse_device_info(result.stdout)
+            if self._is_nvme_output(result.stdout):
+                # NVMe text output has no "SMART support is" line, and other
+                # lines look like the firmware and capacity (issue 329).
+                info = self._get_basic_disk_info(disk) or info
+
             return {
                 'disk': disk,
                 'timestamp': datetime.now().isoformat(),
@@ -196,7 +202,7 @@ class SMARTMonitoringService:
                 'return_code': result.returncode,
                 'health': self._extract_health(result.stdout),
                 'attributes': self._parse_smart_attributes(result.stdout),
-                'info': self._parse_device_info(result.stdout),
+                'info': info,
                 'test_log': self._parse_test_log(result.stdout),
                 'error_log': self._parse_error_log(result.stdout)
             }
@@ -697,8 +703,27 @@ class SMARTMonitoringService:
         if 'enabled' in smart_support:
             info['smart_enabled'] = smart_support['enabled']
 
+        if data.get('device', {}).get('protocol') == 'NVMe':
+            info['is_nvme'] = True
+            if 'model_name' in data:
+                # The NVMe health log is always on. Set the state here if the
+                # smartctl version does not report smart_support for NVMe.
+                info.setdefault('smart_available', True)
+                info.setdefault('smart_enabled', True)
+
         return info
-    
+
+    def _is_nvme_output(self, output: str) -> bool:
+        """Return True if smartctl text output is in the NVMe format.
+
+        This includes NVMe drives in USB enclosures, which have a /dev/sdX name.
+        """
+        return re.search(
+            r'^(NVMe Version:|SMART/Health Information \(NVMe Log)',
+            output,
+            re.MULTILINE,
+        ) is not None
+
     def _parse_smart_attributes(self, output: str) -> List[Dict[str, Any]]:
         """Parse SMART attributes table"""
         attributes = []
@@ -730,7 +755,43 @@ class SMARTMonitoringService:
         if attributes:
             return attributes
 
+        if self._is_nvme_output(output):
+            return self._parse_nvme_smart_data(output)
+
         return self._parse_scsi_smart_data(output)
+
+    def _parse_nvme_smart_data(self, output: str) -> List[Dict[str, Any]]:
+        """Parse the health information log reported by NVMe drives."""
+        attributes = []
+        in_health_log = False
+
+        for line in output.split('\n'):
+            if line.startswith('SMART/Health Information (NVMe Log'):
+                in_health_log = True
+                continue
+            if not in_health_log:
+                continue
+            if ':' not in line:
+                # A blank line ends the health information section.
+                break
+
+            name, value = line.split(':', 1)
+            value = value.strip()
+            attributes.append({
+                'id': 'NVMe',
+                'name': ' '.join(name.split()),
+                'flag': '-',
+                'value': value,
+                'worst': '-',
+                'thresh': '-',
+                'type': 'NVMe',
+                'updated': 'N/A',
+                'when_failed': '-',
+                'raw_value': value,
+                'source': 'nvme',
+            })
+
+        return attributes
 
     def _parse_scsi_smart_data(self, output: str) -> List[Dict[str, Any]]:
         """Parse the SMART values reported by SCSI/SAS drives."""
