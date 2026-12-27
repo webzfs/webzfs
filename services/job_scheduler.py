@@ -340,8 +340,16 @@ class TaskScheduler:
         )
 
     def unmanaged_crontab_text(self) -> str:
-        """Return the crontab of the current user without the WebZFS blocks."""
-        return self._strip_managed_blocks(self._read_crontab())
+        """Return the crontab of the current user without the WebZFS blocks.
+
+        This text is for display and checks only. A failed read gives an
+        empty string. Do not use the result to write the crontab.
+        """
+        try:
+            return self._strip_managed_blocks(self._read_crontab())
+        except TaskSchedulerError as read_error:
+            logger.warning(str(read_error))
+            return ""
 
     def sync_all(self) -> None:
         """Reconcile OS scheduler state with all four schedule stores.
@@ -649,18 +657,32 @@ class TaskScheduler:
         logger.info("Synchronized WebZFS scheduled task crontab block")
 
     def _read_crontab(self) -> str:
+        """Return the crontab text, or an empty string if there is no crontab.
+
+        All other failures raise TaskSchedulerError. The caller writes the
+        full crontab again, so a failed read must not look like an empty
+        crontab. If it did, the write would remove the entries of the user.
+        """
         try:
+            # surrogateescape keeps bytes that are not UTF-8 unchanged
+            # through the read and the write.
             result = subprocess.run(
                 ["crontab", "-l"],
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, encoding="utf-8",
+                errors="surrogateescape", timeout=15,
             )
-            if result.returncode == 0:
-                return result.stdout
-            # "no crontab for root" is not an error for our purposes
+        except (OSError, subprocess.SubprocessError) as read_error:
+            raise TaskSchedulerError(
+                f"Failed to read crontab: {read_error}"
+            ) from read_error
+
+        if result.returncode == 0:
+            return result.stdout
+        # FreeBSD and NetBSD print this text only when the file is absent.
+        if "no crontab for" in result.stderr:
             return ""
-        except Exception as read_error:
-            logger.warning(f"Could not read crontab: {read_error}")
-            return ""
+        detail = result.stderr.strip() or f"exit code {result.returncode}"
+        raise TaskSchedulerError(f"Failed to read crontab: {detail}")
 
     def _strip_managed_blocks(self, crontab_text: str) -> str:
         """Remove all WebZFS-managed blocks, preserving everything else."""
@@ -687,8 +709,8 @@ class TaskScheduler:
         try:
             subprocess.run(
                 ["crontab", "-"],
-                input=content, capture_output=True, text=True,
-                timeout=15, check=True,
+                input=content, capture_output=True, encoding="utf-8",
+                errors="surrogateescape", timeout=15, check=True,
             )
         except subprocess.CalledProcessError as write_error:
             raise TaskSchedulerError(

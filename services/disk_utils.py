@@ -1153,11 +1153,11 @@ class DiskUtilsService:
         """
         Check if a device has a ZFS label using zdb -l
         Checks both the base device and common partition patterns
-        Requires sudo permissions - see memory-bank/POOL_CREATION_SUDO_REQUIREMENTS.md
-        
+        Requires root permissions. On Linux, sudo supplies them.
+
         Args:
             device_path: Full path to device (e.g., /dev/sda)
-            
+
         Returns:
             Tuple of (has_label: bool, pool_name: str or None)
         """
@@ -1256,10 +1256,10 @@ class DiskUtilsService:
         
         for check_path in paths_to_check:
             try:
-                result = subprocess.run(
-                    ['sudo', 'zdb', '-l', check_path],
-                    capture_output=True,
-                    text=True,
+                # run_zfs_command adds sudo only when it is necessary.
+                # FreeBSD and NetBSD run as root and can have no sudo.
+                result = run_zfs_command(
+                    ['zdb', '-l', check_path],
                     check=False  # Don't raise on non-zero exit
                 )
                 
