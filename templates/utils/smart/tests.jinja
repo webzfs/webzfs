@@ -130,7 +130,12 @@
                         <td class="px-6 py-4 whitespace-nowrap text-text-secondary font-mono">{{ test.num }}</td>
                         <td class="px-6 py-4 whitespace-nowrap text-text-primary">{{ test.description }}</td>
                         <td class="px-6 py-4 whitespace-nowrap">
-                            {% if 'Completed' in test.status %}
+                            {# "Completed: <reason>" is a failed test. "Completed without error" is a passed test. #}
+                            {% if 'Completed:' in test.status or 'Fatal' in test.status %}
+                            <span class="px-2 py-1 inline-flex text-xs leading-5 font-semibold rounded-full bg-red-900 text-red-300">
+                                {{ test.status }}
+                            </span>
+                            {% elif 'Completed' in test.status %}
                             <span class="badge badge-success">
                                 {{ test.status }}
                             </span>

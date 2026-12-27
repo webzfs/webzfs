@@ -203,7 +203,7 @@
                         <tr class="border-b border-gray-700">
                             <td class="py-2">{{ test.description }}</td>
                             <td class="py-2">
-                                <span class="{% if 'Completed' in test.status %}text-green-400{% else %}text-yellow-400{% endif %}">
+                                <span class="{% if 'Completed:' in test.status or 'Fatal' in test.status %}text-red-400{% elif 'Completed' in test.status %}text-green-400{% else %}text-yellow-400{% endif %}">
                                     {{ test.status }}
                                 </span>
                             </td>

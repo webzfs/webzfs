@@ -435,7 +435,13 @@ class SMARTMonitoringService:
             )
             
             temp = None
+            is_nvme = self._is_nvme_output(result.stdout)
             for line in result.stdout.split('\n'):
+                if is_nvme and line.startswith('Temperature:'):
+                    match = re.search(r'\d+', line)
+                    if match:
+                        temp = match.group()
+                    break
                 if 'Temperature_Celsius' in line or 'Airflow_Temperature' in line:
                     parts = line.split()
                     if len(parts) >= 10:
@@ -864,8 +870,10 @@ class SMARTMonitoringService:
                     product = value
                 elif 'serial' in key:
                     info['serial'] = value
-                elif 'capacity' in key or 'size' in key:
-                    info['capacity'] = value
+                elif 'capacity' in key:
+                    # Do not match "size": sector and block size lines come
+                    # after the capacity line and would replace it.
+                    info.setdefault('capacity', value)
                 elif 'firmware' in key:
                     info['firmware'] = value
                 elif 'smart_support' in key:
@@ -881,6 +889,9 @@ class SMARTMonitoringService:
     
     def _parse_test_log(self, output: str) -> List[Dict[str, Any]]:
         """Parse SMART self-test log"""
+        if self._is_nvme_output(output):
+            return self._parse_nvme_test_log(output)
+
         tests = []
         in_log = False
         
@@ -916,6 +927,33 @@ class SMARTMonitoringService:
         
         return tests
     
+    def _parse_nvme_test_log(self, output: str) -> List[Dict[str, Any]]:
+        """Parse the self-test log reported by NVMe drives."""
+        tests = []
+        in_log = False
+
+        for line in output.split('\n'):
+            if line.startswith('Num') and 'Test_Description' in line:
+                in_log = True
+                continue
+            if not in_log:
+                continue
+
+            # Format: 0   Short   Completed without error   12282   -   -   -   -   -
+            match = re.match(r'\s*(\d+)\s+(\S.*?)\s{2,}(\S.*?)\s+(\d+)\s+(\S+)', line)
+            if not match:
+                break
+            tests.append({
+                'num': match.group(1),
+                'description': match.group(2),
+                'status': match.group(3),
+                'remaining': '-',
+                'lifetime': match.group(4),
+                'lba_of_error': match.group(5),
+            })
+
+        return tests
+
     def _parse_error_log(self, output: str) -> List[Dict[str, Any]]:
         """Parse SMART error log"""
         errors = []
