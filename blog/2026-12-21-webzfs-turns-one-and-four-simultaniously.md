@@ -28,6 +28,8 @@ And for good reason. This is what it looked like:
 
 ![](../screenshots/0.3/pools-v0.3.jpg)
 
+![](../screenshots/0.2/services-v0.2.jpg)
+
 Yea. I'm a systems and application dev, not a web dev, and it shows.
 
 Those early versions also did a lot more than ZFS. There were pages for NTP, Samba, NFS, users, groups, cron, and a file browser. At some point I realized I was slowly building the exact thing I was trying to get away from, so I scrapped the majority of it.
